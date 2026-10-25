@@ -5,7 +5,7 @@ import type {
   RTCPeerConnection as CorePeerConnection,
   VideoCodecPreference,
 } from "@golive/core";
-import { availableVideoCodecs, detectHardwareAcceleration, orderVideoCodecs, preferVideoCodec } from "@golive/core";
+import { availableVideoCodecs, detectHardwareAcceleration, orderVideoCodecs } from "@golive/core";
 import {
   captureProcessedMicrophone,
   releaseProcessedMicrophone,
@@ -15,6 +15,7 @@ import {
  * Browser adapter: navigator.mediaDevices + native WebRTC globals.
  */
 let hwAccelCache: HardwareAccelerationSupport | null = null;
+type BrowserVideoCodec = NonNullable<ReturnType<typeof RTCRtpSender.getCapabilities>>["codecs"][number];
 
 async function getHardwareAcceleration(): Promise<HardwareAccelerationSupport> {
   if (hwAccelCache) return hwAccelCache;
@@ -28,6 +29,25 @@ export function getBrowserScreenVideoCodecs(): VideoCodecPreference[] {
   } catch {
     return [];
   }
+}
+
+/** Manual choices are exclusive; keep repair codecs for retransmission and FEC. */
+export function selectScreenSenderCodecs(
+  codecs: BrowserVideoCodec[],
+  preference: VideoCodecPreference,
+  hwAccel?: HardwareAccelerationSupport,
+): BrowserVideoCodec[] {
+  const ordered = orderVideoCodecs(codecs, hwAccel);
+  if (preference === "auto") return ordered;
+
+  const isSelected = (codec: BrowserVideoCodec) => availableVideoCodecs([codec]).includes(preference);
+  const selected = ordered.filter(isSelected);
+  if (selected.length === 0) return []; // Never silently stream a different codec.
+
+  return ordered.filter((codec) =>
+    isSelected(codec)
+    || ["video/rtx", "video/red", "video/ulpfec"].includes(codec.mimeType.toLowerCase()),
+  );
 }
 
 export const webAdapter: PlatformAdapter = {
@@ -84,17 +104,22 @@ export const webAdapter: PlatformAdapter = {
       || typeof RTCRtpSender.getCapabilities !== "function"
       || typeof RTCPeerConnection.prototype.getTransceivers !== "function"
     ) {
+      if (preferredCodec !== "auto") throw new Error("Video codec selection is unavailable in this browser");
       return;
     }
 
     const capabilities = RTCRtpSender.getCapabilities("video");
 
     if (!capabilities) {
+      if (preferredCodec !== "auto") throw new Error("Video codec capabilities are unavailable in this browser");
       return;
     }
 
     const hwAccel = preferredCodec === "auto" ? await getHardwareAcceleration() : undefined;
-    const codecs = preferVideoCodec(orderVideoCodecs(capabilities.codecs, hwAccel), preferredCodec);
+    const codecs = selectScreenSenderCodecs(capabilities.codecs, preferredCodec, hwAccel);
+    if (codecs.length === 0) {
+      throw new Error(`Selected screen video codec ${preferredCodec} is unavailable`);
+    }
     const peerConnection = connection as unknown as RTCPeerConnection;
 
     // iOS (Safari & Chrome): VideoToolbox hardware decoder struggles with H.264 High Profile
@@ -108,21 +133,25 @@ export const webAdapter: PlatformAdapter = {
       ? codecs.filter((c) => !c.mimeType.toLowerCase().includes("h264"))
       : codecs;
 
+    let senderConfigured = false;
     for (const transceiver of peerConnection.getTransceivers()) {
       // Sender side (local track): use negotiated preference
-      if (
-        transceiver.sender.track?.kind === "video"
-        && typeof transceiver.setCodecPreferences === "function"
-      ) {
-        transceiver.setCodecPreferences(codecs);
+      if (typeof transceiver.setCodecPreferences !== "function") {
+        if (preferredCodec !== "auto" && transceiver.sender.track?.kind === "video") {
+          throw new Error("Video codec selection is unavailable for this screen");
+        }
+        continue;
       }
-      // Receiver side (remote track): on iOS Safari, avoid H.264
-      if (
-        transceiver.receiver.track?.kind === "video"
-        && typeof transceiver.setCodecPreferences === "function"
-      ) {
+      if (transceiver.sender.track?.kind === "video") {
+        transceiver.setCodecPreferences(codecs);
+        senderConfigured = true;
+      } else if (transceiver.receiver.track?.kind === "video" && receiverCodecs.length > 0) {
+        // A sender transceiver also has a receiver track; don't overwrite the send choice.
         transceiver.setCodecPreferences(receiverCodecs);
       }
+    }
+    if (preferredCodec !== "auto" && !senderConfigured) {
+      throw new Error("No configurable screen video sender was found");
     }
   },
 };

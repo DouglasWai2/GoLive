@@ -2485,6 +2485,7 @@ export class RoomSession {
     const generation = this.sharingGeneration;
     const offerToken = Symbol(peerId);
     let connection: RTCPeerConnection | null = null;
+    let codecConfigurationFailed = false;
 
     this.pendingOffers.set(peerId, offerToken);
 
@@ -2511,6 +2512,11 @@ export class RoomSession {
         if (limits) this.senderLimits.set(connection, limits);
       } catch (caught) {
         console.warn(`[${peerId}] Could not configure video codecs`, caught);
+        // A manual selection must not turn into an offer with the browser default.
+        if (this.shareSettings?.videoCodec !== "auto") {
+          codecConfigurationFailed = true;
+          throw caught;
+        }
       }
 
       await this.applySenderSettings(connection);
@@ -2569,13 +2575,16 @@ export class RoomSession {
         connection &&
         this.peerConnections.get(peerId) === connection
       ) {
-        this.callbacks.onError("Could not start a peer connection.");
+        this.callbacks.onError(codecConfigurationFailed
+          ? "The selected video codec could not be used. Choose Auto or another codec and try again."
+          : "Could not start a peer connection.");
       }
 
       if (connection && this.peerConnections.get(peerId) === connection) {
         this.closePeer(peerId);
 
         if (
+          !codecConfigurationFailed &&
           this.joined &&
           this.sharingAnnounced &&
           this.localStream &&

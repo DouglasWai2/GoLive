@@ -107,7 +107,7 @@ export function ShareSettingsPanel({ isStarting, onStart, onCancel }: ShareSetti
       </div>
 
       <div className="setting-row">
-        <span className="setting-label" id="share-codec-label">Preferred video codec</span>
+        <span className="setting-label" id="share-codec-label">Video codec</span>
         <div className="segmented codec-segmented" role="group" aria-labelledby="share-codec-label">
           {videoCodecOptions.filter((option) => option.value === "auto" || availableCodecs.includes(option.value)).map((option) => (
             <button
@@ -121,7 +121,7 @@ export function ShareSettingsPanel({ isStarting, onStart, onCancel }: ShareSetti
             </button>
           ))}
         </div>
-        <small className="setting-hint">The viewer must also support it; availability does not guarantee hardware encoding.</small>
+        <small className="setting-hint">Auto prioritizes hardware-efficient codecs when detectable and falls back for compatibility. A manual choice requires viewer support and may not use hardware encoding.</small>
       </div>
 
       <div className="share-settings-actions">

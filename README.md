@@ -658,7 +658,10 @@ does not arrive.
   VP8 capped at 480p/15 fps for extra viewers when H.264 would exceed the
   common encoder limit. On mobile, a manually selected codec is the only video
   codec offered, so every viewer must support it; manually selecting H.264 may
-  exceed device capacity with many viewers. Web keeps negotiation fallbacks.
+  exceed device capacity with many viewers. On web, Auto prioritizes codecs
+  reported as power-efficient by the browser (a hardware-encoding heuristic)
+  and keeps negotiation fallbacks; a manually selected codec is the only
+  primary video codec offered, so viewers must support it.
   The bitrate budget is divided among active viewers.
 - Room capacity is 10 participants; simultaneous shares cannot exceed that cap.
 - STUN is always available. TURN uses Cloudflare first and ExpressTURN after the

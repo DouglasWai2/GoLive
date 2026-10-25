@@ -307,6 +307,60 @@ test("passes the preferred codec to four independent offers and applies adapter 
   }
 });
 
+test("does not offer a different codec when a manual codec cannot be configured", async () => {
+  const originalWebSocket = globalThis.WebSocket;
+  const track = new FakeMediaTrack();
+  const stream: MediaStream = {
+    id: "codec-failure-stream",
+    getTracks: () => [track],
+    getVideoTracks: () => [track],
+    getAudioTracks: () => [],
+  };
+  const errors: string[] = [];
+  globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
+  const session = new RoomSession(
+    {
+      onStatus: () => {}, onPeers: () => {}, onLocalStream: () => {},
+      onIsStartingShare: () => {}, onRemoteStream: () => {},
+      onConnectionState: () => {}, onRemoteStats: () => {},
+      onOutboundStats: () => {}, onError: (message) => { errors.push(message); },
+    },
+    {
+      baseUrl: "https://signal.example.com",
+      adapter: {
+        getDisplayMedia: async () => stream,
+        createPeerConnection: () => new FakePeerConnection() as unknown as RTCPeerConnection,
+        configureVideoCodecs: () => { throw new Error("Codec unavailable"); },
+      } as PlatformAdapter,
+    },
+  );
+
+  try {
+    session.start("room-id", "Sharer", "room-token");
+    const socket = FakeSocket.instance;
+    assert.ok(socket);
+    socket.open();
+    socket.receive({ type: "authenticated" });
+    socket.receive({ type: "room-state", selfId: "sharer", peers: [] });
+
+    const startSharing = session.startSharing({ ...DEFAULT_SHARE_SETTINGS, videoCodec: "VP9" });
+    await flushAsyncWork();
+    socket.receive({ type: "sharing-accepted", sharing: true, streamId: "codec-failure-stream" });
+    await startSharing;
+    socket.receive({ type: "stream-subscriber", peerId: "viewer", streamId: "codec-failure-stream", subscribed: true });
+    await flushAsyncWork();
+    await flushAsyncWork();
+
+    assert.equal(socket.sent.some((message) => message.type === "signal" &&
+      (message.data as SessionDescriptionInit).type === "offer"), false);
+    assert.ok(errors.includes("The selected video codec could not be used. Choose Auto or another codec and try again."));
+  } finally {
+    session.stop();
+    globalThis.WebSocket = originalWebSocket;
+    FakeSocket.instance = null;
+  }
+});
+
 test("limits per-viewer stats polling overhead while sharing to multiple viewers", async () => {
   const originalWebSocket = globalThis.WebSocket;
   const originalSetInterval = globalThis.setInterval;
