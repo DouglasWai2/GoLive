@@ -9,6 +9,7 @@ type ParticipantsPanelProps = {
   localStream: MediaStream | null;
   peers: Peer[];
   focusedPeerId: string | null;
+  subscribedPeerIds: string[];
   stageSource: CallStageSource | null;
   localMicMuted: boolean;
   deafened: boolean;
@@ -23,7 +24,7 @@ type ParticipantsPanelProps = {
   onTogglePeerVoiceMute: (peerId: string) => void;
   onScreenVolumeChange: (volume: number) => void;
   onToggleScreenMute: () => void;
-  onStopWatchingRemote: () => void;
+  onStopWatchingPeer: (peerId: string) => void;
   onOpenChange: (open: boolean) => void;
 };
 
@@ -36,6 +37,7 @@ export const ParticipantsPanel = forwardRef<ParticipantsPanelHandle, Participant
   localStream,
   peers,
   focusedPeerId,
+  subscribedPeerIds,
   stageSource,
   localMicMuted,
   deafened,
@@ -50,7 +52,7 @@ export const ParticipantsPanel = forwardRef<ParticipantsPanelHandle, Participant
   onTogglePeerVoiceMute,
   onScreenVolumeChange,
   onToggleScreenMute,
-  onStopWatchingRemote,
+  onStopWatchingPeer,
   onOpenChange,
 }: ParticipantsPanelProps, ref) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -114,16 +116,18 @@ export const ParticipantsPanel = forwardRef<ParticipantsPanelHandle, Participant
           {peers.map((peer) => {
             const settings = voicePlaybackSettings[peer.id] ?? DEFAULT_VOICE_SETTINGS;
             const isSharing = peer.sharing && Boolean(peer.streamId);
-            const isWatched = peer.id === focusedPeerId;
-            const isOnStage = isWatched && stageSource === "remote";
-            const watchedLocation = stageSource === "local" ? "IN PREVIEW" : "IN GRID";
+            const isFocused = peer.id === focusedPeerId;
+            const isSubscribed = subscribedPeerIds.includes(peer.id);
+            const isOnStage = isFocused && stageSource === "remote";
+            const watchedLocation = isFocused && stageSource === "local" ? "IN PREVIEW" : "IN GRID";
+            const watchAction = isSubscribed ? "Focus" : "Watch";
             return (
               <li className="participant-card" key={peer.id}>
                 {isSharing ? (
-                  <button type="button" className={`participant-select ${isOnStage ? "is-on-stage" : isWatched ? "is-in-preview" : ""} ${!peer.micMuted && speakingPeerIds.has(peer.id) ? "is-speaking" : ""}`} onClick={() => selectRemote(peer.id)} title={`Watch ${peer.name}'s screen on stage`} aria-label={`Watch ${peer.name}'s screen on stage`} aria-pressed={isOnStage}>
+                  <button type="button" className={`participant-select ${isOnStage ? "is-on-stage" : isSubscribed ? "is-in-preview" : ""} ${!peer.micMuted && speakingPeerIds.has(peer.id) ? "is-speaking" : ""}`} onClick={() => selectRemote(peer.id)} title={`${watchAction} ${peer.name}'s screen on stage`} aria-label={`${watchAction} ${peer.name}'s screen on stage`} aria-pressed={isOnStage}>
                     <span className="participant-avatar" aria-hidden="true">{peer.name.slice(0, 1).toUpperCase()}</span>
                     <span className="participant-name"><strong>{peer.name}</strong><small>{peer.voiceJoined ? peer.micMuted ? "Mic muted" : "Mic on" : "No voice"}</small></span>
-                    <span className="participant-share-status is-sharing" aria-label={isOnStage ? "Watching on stage" : isWatched ? `Watching ${stageSource === "local" ? "in preview" : "in grid"}` : "Sharing screen"}><ScreenIcon size={18} /><span>{isOnStage ? "WATCHING" : isWatched ? watchedLocation : "SHARING"}</span></span>
+                    <span className="participant-share-status is-sharing" aria-label={isOnStage ? "Watching on stage" : isSubscribed ? `Watching ${watchedLocation.toLowerCase()}` : "Screen share available; select to watch"}><ScreenIcon size={18} /><span>{isOnStage ? "WATCHING" : isSubscribed ? watchedLocation : "SHARING"}</span></span>
                   </button>
                 ) : (
                   <div className={`participant-select ${!peer.micMuted && speakingPeerIds.has(peer.id) ? "is-speaking" : ""}`} role="group" aria-label={`${peer.name}, ${peer.sharing ? "starting a screen share" : "not sharing a screen"}`}>
@@ -151,7 +155,7 @@ export const ParticipantsPanel = forwardRef<ParticipantsPanelHandle, Participant
                     />
                   </details>
                 )}
-                {isWatched && stageSource === null && (
+                {isFocused && isSubscribed && stageSource === null && (
                   <div className="participant-screen-audio">
                     <span>Screen audio</span>
                     <VolumeControl
@@ -166,8 +170,8 @@ export const ParticipantsPanel = forwardRef<ParticipantsPanelHandle, Participant
                     />
                   </div>
                 )}
-                {isWatched && !isOnStage && (
-                  <button type="button" className="participant-stop-watching" onClick={() => { onStopWatchingRemote(); close(); }} title={`Stop watching ${peer.name}'s screen`} aria-label={`Stop watching ${peer.name}'s screen`}><CloseIcon size={18} /> Stop watching</button>
+                {isSubscribed && !isOnStage && (
+                  <button type="button" className="participant-stop-watching" onClick={() => { onStopWatchingPeer(peer.id); close(); }} title={`Stop watching ${peer.name}'s screen`} aria-label={`Stop watching ${peer.name}'s screen`}><CloseIcon size={18} /> Stop watching</button>
                 )}
               </li>
             );

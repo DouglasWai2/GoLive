@@ -38,7 +38,9 @@ type ParticipantsListProps = {
   visible?: boolean;
   onClose?: () => void;
   focusedPeerId?: string | null;
+  subscribedPeerIds: string[];
   onWatchPeer?: (peerId: string) => void;
+  onStopWatchingPeer: (peerId: string) => void;
   voicePlaybackSettings: Record<string, VoicePlaybackSettings>;
   globalVoiceVolume: number;
   onVoiceVolumeChange: (peerId: string, volume: number) => void;
@@ -54,7 +56,9 @@ type ParticipantRowProps = {
   sharing?: boolean;
   shareStarting?: boolean;
   focused?: boolean;
+  subscribed?: boolean;
   onWatch?: () => void;
+  onStopWatching?: () => void;
   voiceVolume?: number;
   voiceMuted?: boolean;
   onVoiceVolumeChange?: (volume: number) => void;
@@ -69,7 +73,9 @@ function ParticipantRow({
   sharing = false,
   shareStarting = false,
   focused = false,
+  subscribed = false,
   onWatch,
+  onStopWatching,
   voiceVolume = 1,
   voiceMuted = false,
   onVoiceVolumeChange,
@@ -78,7 +84,11 @@ function ParticipantRow({
   const [voiceSettingsExpanded, setVoiceSettingsExpanded] = useState(false);
   const voiceLabel = !voiceJoined ? "No voice" : micMuted ? "Mic muted" : "Mic on";
   const voiceColor = !voiceJoined || micMuted ? colors.muted : colors.acid;
-  const shareLabel = shareStarting ? "Starting" : sharing ? "Sharing" : "Not sharing";
+  const shareLabel = shareStarting
+    ? "Starting"
+    : sharing
+      ? subscribed ? focused ? "Watching" : "In grid" : "Sharing"
+      : "Not sharing";
   const shareColor = sharing ? colors.acid : colors.muted;
   const canAdjustVoice = !isYou && voiceJoined && onVoiceVolumeChange && onToggleVoiceMute;
 
@@ -114,26 +124,42 @@ function ParticipantRow({
           </View>
         </View>
 
-        {onWatch ? (
-          <Pressable
-            style={({ pressed }) => [
-              styles.watchButton,
-              focused && styles.watchButtonSelected,
-              shareStarting && styles.buttonDisabled,
-              pressed && !shareStarting && styles.pressed,
-            ]}
-            onPress={onWatch}
-            disabled={shareStarting}
-            accessibilityRole="button"
-            accessibilityLabel={focused ? `Watching ${name}'s screen` : `Watch ${name}'s screen`}
-            accessibilityHint="Switches the screen shown in the room."
-            accessibilityState={{ selected: focused, disabled: shareStarting, busy: shareStarting }}
-          >
-            <ScreenIcon size={16} color={focused ? colors.acidInk : colors.paper} />
-            <Text style={[styles.watchText, focused && styles.watchTextSelected]}>
-              {shareStarting ? "Starting" : focused ? "Watching" : "Watch"}
-            </Text>
-          </Pressable>
+        {onWatch || onStopWatching ? (
+          <View style={styles.watchActions}>
+            {onWatch ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.watchButton,
+                  focused && styles.watchButtonSelected,
+                  shareStarting && styles.buttonDisabled,
+                  pressed && !shareStarting && styles.pressed,
+                ]}
+                onPress={onWatch}
+                disabled={shareStarting}
+                accessibilityRole="button"
+                accessibilityLabel={focused
+                  ? `Watching ${name}'s screen`
+                  : `${subscribed ? "Focus" : "Watch"} ${name}'s screen`}
+                accessibilityHint="Shows this screen on the stage."
+                accessibilityState={{ selected: focused, disabled: shareStarting, busy: shareStarting }}
+              >
+                <ScreenIcon size={16} color={focused ? colors.acidInk : colors.paper} />
+                <Text style={[styles.watchText, focused && styles.watchTextSelected]}>
+                  {shareStarting ? "Starting" : focused ? "Watching" : subscribed ? "Focus" : "Watch"}
+                </Text>
+              </Pressable>
+            ) : null}
+            {onStopWatching ? (
+              <Pressable
+                style={({ pressed }) => [styles.stopWatchingButton, pressed && styles.pressed]}
+                onPress={onStopWatching}
+                accessibilityRole="button"
+                accessibilityLabel={`Stop watching ${name}'s screen`}
+              >
+                <CloseIcon size={17} color={colors.redText} />
+              </Pressable>
+            ) : null}
+          </View>
         ) : null}
       </View>
 
@@ -179,7 +205,9 @@ export function ParticipantsList({
   visible,
   onClose,
   focusedPeerId,
+  subscribedPeerIds,
   onWatchPeer,
+  onStopWatchingPeer,
   voicePlaybackSettings,
   globalVoiceVolume,
   onVoiceVolumeChange,
@@ -275,6 +303,7 @@ export function ParticipantsList({
               const shareStarting = participant.sharing && !participant.streamId;
               const canWatch = participant.sharing && Boolean(onWatchPeer);
               const focused = participant.id === focusedPeerId;
+              const subscribed = subscribedPeerIds.includes(participant.id);
               const voiceSettings = voicePlaybackSettings[participant.id]
                 ?? DEFAULT_VOICE_PLAYBACK_SETTINGS;
 
@@ -287,6 +316,10 @@ export function ParticipantsList({
                   sharing={participant.sharing}
                   shareStarting={shareStarting}
                   focused={focused}
+                  subscribed={subscribed}
+                  onStopWatching={subscribed
+                    ? () => onStopWatchingPeer(participant.id)
+                    : undefined}
                   voiceVolume={voiceSettings.volume}
                   voiceMuted={voiceSettings.muted}
                   onVoiceVolumeChange={(volume) => onVoiceVolumeChange(participant.id, volume)}
@@ -407,6 +440,7 @@ const styles = StyleSheet.create({
   },
   voiceSettingsLabel: { flex: 1, color: colors.paper, fontSize: 12, fontWeight: "600" },
   participantVoiceSlider: { flex: 1 },
+  watchActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   watchButton: {
     minWidth: 94,
     minHeight: 48,
@@ -423,6 +457,16 @@ const styles = StyleSheet.create({
   watchButtonSelected: {
     backgroundColor: colors.acid,
     borderColor: colors.acid,
+  },
+  stopWatchingButton: {
+    width: 44,
+    minHeight: 48,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    borderRadius: radii.control,
+    backgroundColor: colors.surfaceControl,
   },
   watchText: { color: colors.paper, fontSize: 12, fontWeight: "700" },
   watchTextSelected: { color: colors.acidInk },

@@ -32,8 +32,10 @@ type VideoStageProps = {
   localViewerCount: number;
   peers: Peer[];
   focusedPeerId: string | null;
+  subscribedPeerIds: string[];
   onFocusPeer: (peerId: string) => void;
   onStopWatchingRemote: () => void;
+  onStopWatchingPeer: (peerId: string) => void;
   stageSource: CallStageSource;
   onStageSourceChange: (source: CallStageSource) => void;
   remoteStreams: Record<string, MediaStream>;
@@ -69,7 +71,22 @@ function isNotAllowedError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "NotAllowedError";
 }
 
-export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId, onFocusPeer, onStopWatchingRemote, stageSource, onStageSourceChange, remoteStreams, connectionStates, remoteStats, outboundStats, localQuality, localName, status, localMicMuted, deafened, voicePlaybackSettings, speakingPeerIds, onVoiceVolumeChange, onTogglePeerVoiceMute, onLeaveDisconnected, participantsPanelRef, onParticipantsOpenChange }: VideoStageProps) {
+function isAppleMobileBrowser(): boolean {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function isIPadOSBrowser(): boolean {
+  return /iPad/.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function isChromiumBrowser(): boolean {
+  return /(?:Chrome|Chromium|Edg|OPR|SamsungBrowser|Vivaldi|YaBrowser)\//.test(navigator.userAgent)
+    || "brave" in navigator;
+}
+
+export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId, subscribedPeerIds, onFocusPeer, onStopWatchingRemote, onStopWatchingPeer, stageSource, onStageSourceChange, remoteStreams, connectionStates, remoteStats, outboundStats, localQuality, localName, status, localMicMuted, deafened, voicePlaybackSettings, speakingPeerIds, onVoiceVolumeChange, onTogglePeerVoiceMute, onLeaveDisconnected, participantsPanelRef, onParticipantsOpenChange }: VideoStageProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fullscreenPeerId, setFullscreenPeerId] = useState<string | null>(null);
   const [cinemaScreenOverride, setCinemaScreenOverride] = useState<CinemaScreenOverride | null>(null);
@@ -395,41 +412,42 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
       return;
     }
 
-    // iPhone Safari: fullscreen the original video element to avoid
-    // black-screen when a second video clones the WebRTC stream.
-    if (/iPhone/.test(navigator.userAgent) && /Safari/.test(navigator.userAgent)) {
+    // Prefer the original tile on iPadOS when element fullscreen is available.
+    // If it is not, use Safari's native fullscreen on the original video; a
+    // second video attached to the same WebRTC stream can render black there.
+    if (isAppleMobileBrowser()) {
+      if (isIPadOSBrowser() && isElementFullscreenSupported()) {
+        try {
+          await requestFullscreen(tile);
+          return;
+        } catch {
+          // Fall back to Safari's native video fullscreen.
+        }
+      }
+
       try {
         await requestVideoFullscreen(sourceVideo);
         return;
       } catch (caught) {
-        console.warn("Could not enter fullscreen video mode on iPhone", caught);
+        console.warn("Could not enter fullscreen video mode on iOS/iPadOS", caught);
       }
       return;
     }
 
-    // Firefox can render a second video for the same WebRTC stream black in
-    // fullscreen. Keep the active tile as its fullscreen video on that browser.
-    if (/Firefox\//.test(navigator.userAgent) && isElementFullscreenSupported()) {
+    // Chromium browsers (including Edge and Brave) and Firefox can render a
+    // second video for the same WebRTC stream black in fullscreen. Keep the
+    // active tile and its original video element in fullscreen on those engines.
+    if ((isChromiumBrowser() || /Firefox\//.test(navigator.userAgent)) && isElementFullscreenSupported()) {
       try {
         await requestFullscreen(tile);
         return;
       } catch {
-        // Fall back to the native video fullscreen API below.
-      }
-    }
-
-    const userAgent = navigator.userAgent;
-    const isChrome = /Chrome\//.test(userAgent)
-      && !/(?:Edg|OPR|Chromium|SamsungBrowser|Vivaldi|YaBrowser)\//.test(userAgent)
-      && !("brave" in navigator);
-    if (isChrome && isElementFullscreenSupported()) {
-      // Chrome can render a second video for the same WebRTC stream black in
-      // fullscreen. Keep the active tile as its fullscreen video on Chrome.
-      try {
-        await requestFullscreen(tile);
-        return;
-      } catch {
-        // Fall back to the cinema video if tile fullscreen is unavailable.
+        try {
+          await requestVideoFullscreen(sourceVideo);
+          return;
+        } catch {
+          // Continue to the shared cinema fallback if native video fullscreen is unavailable.
+        }
       }
     }
 
@@ -478,12 +496,22 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
       return;
     }
 
-    if (/iPhone/.test(navigator.userAgent) && /Safari/.test(navigator.userAgent)) {
+    if (isAppleMobileBrowser()) {
+      if (isIPadOSBrowser() && isElementFullscreenSupported()) {
+        try {
+          await requestFullscreen(tile);
+          return;
+        } catch {
+          // Fall back to Safari's native video fullscreen.
+        }
+      }
+
       try {
         await requestVideoFullscreen(sourceVideo);
         return;
       } catch (caught) {
-        console.warn("Could not enter fullscreen video mode on iPhone", caught);
+        console.warn("Could not enter fullscreen video mode on iOS/iPadOS", caught);
+        return;
       }
     }
 
@@ -559,6 +587,7 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
         localStream={localStream}
         peers={peers}
         focusedPeerId={focusedPeerId}
+        subscribedPeerIds={subscribedPeerIds}
         stageSource={mainSource}
         localMicMuted={localMicMuted}
         deafened={deafened}
@@ -573,7 +602,7 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
         onTogglePeerVoiceMute={onTogglePeerVoiceMute}
         onScreenVolumeChange={changeVolume}
         onToggleScreenMute={toggleMute}
-        onStopWatchingRemote={onStopWatchingRemote}
+        onStopWatchingPeer={onStopWatchingPeer}
         onOpenChange={onParticipantsOpenChange}
       />
 
@@ -599,6 +628,7 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
             remoteConnectionStates={connectionStates}
             remoteStats={remoteStats}
             focusedPeerId={focusedPeerId}
+            subscribedPeerIds={subscribedPeerIds}
             focusedStream={focusedStream}
             focusedConnectionState={focusedStreamId ? connectionStates[focusedStreamId] : undefined}
             hideFocusedVideo={isFullscreen}
@@ -628,7 +658,7 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
                 {emptyMessage && <p>{emptyMessage}</p>}
                 {status === "disconnected" && <button className="leave-button empty-leave-button" type="button" onClick={onLeaveDisconnected}>Leave room</button>}
               </div>
-              <button type="button" className="empty-stop-watching icon-button" onClick={onStopWatchingRemote} title={`Stop watching ${focusedPeer.name}'s screen`} aria-label={`Stop watching ${focusedPeer.name}'s screen`}><CloseIcon /></button>
+              <button type="button" className="empty-stop-watching icon-button" onClick={() => onStopWatchingRemote()} title={`Stop watching ${focusedPeer.name}'s screen`} aria-label={`Stop watching ${focusedPeer.name}'s screen`}><CloseIcon /></button>
             </div>
           )}
           {participantGridDisplay === "preview" && focusedPeer && !focusedStream && (
@@ -637,7 +667,7 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
                 <ScreenIcon size={18} />
                 <span>Connecting to {focusedPeer.name}'s screen…</span>
               </div>
-              <button type="button" className="preview-stop-watching icon-button" onClick={onStopWatchingRemote} title={`Stop watching ${focusedPeer.name}'s screen`} aria-label={`Stop watching ${focusedPeer.name}'s screen`}><CloseIcon /></button>
+              <button type="button" className="preview-stop-watching icon-button" onClick={() => onStopWatchingRemote()} title={`Stop watching ${focusedPeer.name}'s screen`} aria-label={`Stop watching ${focusedPeer.name}'s screen`}><CloseIcon /></button>
             </>
           )}
           {participantGridDisplay === "preview" && <span className="sr-only" role="status" aria-live="polite">{previewPosition.positionAnnouncement}</span>}

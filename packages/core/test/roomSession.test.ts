@@ -1202,7 +1202,7 @@ test("keeps a late viewer screen offer alive across voice state updates", async 
   }
 });
 
-test("keeps the focused screen subscribed when another sharer starts and refreshes a rejected subscription", async () => {
+test("does not auto-subscribe to new shares and keeps the explicitly focused screen subscribed", async () => {
   const originalWebSocket = globalThis.WebSocket;
   const connections: FakePeerConnection[] = [];
   const errors: string[] = [];
@@ -1255,6 +1255,9 @@ test("keeps the focused screen subscribed when another sharer starts and refresh
       peers: [firstSharer],
     });
 
+    assert.equal(socket.sent.some((message) => (
+      message.type === "subscribe" || message.type === "subscriptions"
+    )), false);
     session.focusPeer(firstSharer.id);
     assert.ok(socket.sent.some((message) => (
       message.type === "subscribe" && message.streamId === firstStreamId

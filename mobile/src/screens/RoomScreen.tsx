@@ -61,7 +61,7 @@ export function RoomScreen({
     { type: "local" } | { type: "remote"; peerId: string } | null
   >(null);
   const [focusedPeerId, setFocusedPeerId] = useState<string | null>(null);
-  const [stoppedWatchingRemote, setStoppedWatchingRemote] = useState(false);
+  const [subscribedPeerIds, setSubscribedPeerIds] = useState<string[]>([]);
   const [stageSource, setStageSource] = useState<"local" | "remote" | "none">("none");
   const [globalVoiceVolume, setGlobalVoiceVolume] = useState(1);
   const [voicePlaybackSettings, setVoicePlaybackSettings] = useState<Record<string, VoicePlaybackSettings>>({});
@@ -125,28 +125,22 @@ export function RoomScreen({
 
   useEffect(() => {
     const activeSharers = peers.filter((peer) => peer.sharing && peer.streamId);
-    if (activeSharers.length === 0) {
+    const activeSharerIds = new Set(activeSharers.map((peer) => peer.id));
+    setSubscribedPeerIds((current) => {
+      const next = current.filter((peerId) => activeSharerIds.has(peerId));
+      return next.length === current.length ? current : next;
+    });
+    if (focusedPeerId && !activeSharers.some((peer) => peer.id === focusedPeerId)) {
       setFocusedPeerId(null);
-      setStoppedWatchingRemote(false);
-      return;
     }
-    if (stoppedWatchingRemote) return;
-    if (focusedPeerId && activeSharers.some((peer) => peer.id === focusedPeerId)) return;
-    setFocusedPeerId(activeSharers[0].id);
-  }, [focusedPeerId, peers, stoppedWatchingRemote]);
+  }, [focusedPeerId, peers]);
 
   useEffect(() => {
-    const activeSharers = peers.filter((peer) => peer.sharing && peer.streamId);
-    const subscribedPeerIds = stoppedWatchingRemote
-      ? []
-      : stageSource === "none"
-        ? activeSharers.map((peer) => peer.id)
-        : [
-            activeSharers.find((peer) => peer.id === focusedPeerId)?.id
-              ?? activeSharers[0]?.id,
-          ].filter((peerId): peerId is string => Boolean(peerId));
-    setScreenSubscriptions(subscribedPeerIds);
-  }, [focusedPeerId, peers, setScreenSubscriptions, stageSource, stoppedWatchingRemote]);
+    const activeSharerIds = new Set(
+      peers.filter((peer) => peer.sharing && peer.streamId).map((peer) => peer.id),
+    );
+    setScreenSubscriptions(subscribedPeerIds.filter((peerId) => activeSharerIds.has(peerId)));
+  }, [peers, setScreenSubscriptions, subscribedPeerIds]);
 
   useEffect(() => {
     const activePeerIds = new Set(peers.map((peer) => peer.id));
@@ -311,7 +305,7 @@ export function RoomScreen({
   };
 
   const focusRemotePeer = (peerId: string) => {
-    setStoppedWatchingRemote(false);
+    setSubscribedPeerIds((current) => current.includes(peerId) ? current : [...current, peerId]);
     setFocusedPeerId(peerId);
     setStageSource("remote");
     setFullscreenTarget(null);
@@ -328,10 +322,19 @@ export function RoomScreen({
     setFullscreenTarget(null);
   };
 
+  const stopWatchingPeer = (peerId: string) => {
+    setSubscribedPeerIds((current) => current.filter((subscribedPeerId) => subscribedPeerId !== peerId));
+    if (peerId === focusedPeerId) {
+      setFocusedPeerId(null);
+      if (stageSource === "remote") setStageSource("none");
+      setFullscreenTarget((current) => (
+        current?.type === "remote" && current.peerId === peerId ? null : current
+      ));
+    }
+  };
+
   const stopWatchingRemote = () => {
-    setStoppedWatchingRemote(true);
-    setFocusedPeerId(null);
-    setFullscreenTarget((current) => current?.type === "remote" ? null : current);
+    if (focusedPeerId) stopWatchingPeer(focusedPeerId);
   };
 
   return (
@@ -427,7 +430,9 @@ export function RoomScreen({
           visible={participantsVisible}
           onClose={() => setParticipantsVisible(false)}
           focusedPeerId={focusedPeerId}
+          subscribedPeerIds={subscribedPeerIds}
           onWatchPeer={focusRemotePeer}
+          onStopWatchingPeer={stopWatchingPeer}
           voicePlaybackSettings={voicePlaybackSettings}
           globalVoiceVolume={globalVoiceVolume}
           onVoiceVolumeChange={changeVoiceVolume}
@@ -479,6 +484,7 @@ export function RoomScreen({
                 remoteConnectionStates={connectionStates}
                 remoteStats={remoteStats}
                 focusedPeerId={focusedPeerId}
+                subscribedPeerIds={subscribedPeerIds}
                 onFocusPeer={focusRemotePeer}
                 onFocusLocal={focusLocalScreen}
                 onOpenParticipants={() => setParticipantsVisible(true)}
@@ -510,7 +516,7 @@ export function RoomScreen({
                     <View style={styles.scanLine} />
                   </View>
                   <Text style={styles.emptyTitle}>Connecting to {focusedPeer.name}'s screen…</Text>
-                  <Text style={styles.emptyBody}>Only this screen is being received. You can switch or stop watching at any time.</Text>
+                  <Text style={styles.emptyBody}>This screen is connecting. Other screens you selected remain available in the grid.</Text>
                   <View style={styles.waitingActions}>
                     <Pressable
                       style={({ pressed }) => [styles.stageAction, pressed && styles.pressed]}
@@ -522,7 +528,7 @@ export function RoomScreen({
                     </Pressable>
                     <Pressable
                       style={({ pressed }) => [styles.stopWatchingAction, pressed && styles.pressed]}
-                      onPress={stopWatchingRemote}
+                      onPress={() => stopWatchingRemote()}
                       accessibilityRole="button"
                       accessibilityLabel={`Stop watching ${focusedPeer.name}'s screen`}
                     >

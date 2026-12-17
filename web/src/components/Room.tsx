@@ -41,35 +41,34 @@ export function Room({
   const [deafened, setDeafened] = useState(false);
   const [globalVoiceVolume, setGlobalVoiceVolume] = useState(1);
   const [focusedPeerId, setFocusedPeerId] = useState<string | null>(null);
-  const [stoppedWatchingRemote, setStoppedWatchingRemote] = useState(false);
+  const [subscribedPeerIds, setSubscribedPeerIds] = useState<string[]>([]);
   const [stageSource, setStageSource] = useState<CallStageSource>("none");
   const [voicePlaybackSettings, setVoicePlaybackSettings] = useState<Record<string, VoicePlaybackSettings>>({});
   const speakingPeerIds = useSpeakingPeers(room.microphoneStream, room.remoteVoiceStreams);
 
   useEffect(() => {
-    const activeSharers = room.peers.filter((peer) => peer.sharing && peer.streamId);
-    if (activeSharers.length === 0) {
+    const activeSharerIds = new Set(
+      room.peers
+        .filter((peer) => peer.sharing && peer.streamId)
+        .map((peer) => peer.id),
+    );
+    setSubscribedPeerIds((current) => {
+      const next = current.filter((peerId) => activeSharerIds.has(peerId));
+      return next.length === current.length ? current : next;
+    });
+    if (focusedPeerId && !activeSharerIds.has(focusedPeerId)) {
       setFocusedPeerId(null);
-      setStoppedWatchingRemote(false);
-      return;
     }
-    if (stoppedWatchingRemote) return;
-    if (focusedPeerId && activeSharers.some((peer) => peer.id === focusedPeerId)) return;
-    setFocusedPeerId(activeSharers[0].id);
-  }, [focusedPeerId, room.peers, stoppedWatchingRemote]);
+  }, [focusedPeerId, room.peers]);
 
   useEffect(() => {
-    const activeSharers = room.peers.filter((peer) => peer.sharing && peer.streamId);
-    const remoteSharerIds = stoppedWatchingRemote
-      ? []
-      : stageSource === "none"
-        ? activeSharers.map((peer) => peer.id)
-        : [
-            activeSharers.find((peer) => peer.id === focusedPeerId)?.id
-              ?? activeSharers[0]?.id,
-          ].filter((peerId): peerId is string => Boolean(peerId));
-    room.setScreenSubscriptions(remoteSharerIds);
-  }, [focusedPeerId, room.peers, room.setScreenSubscriptions, stageSource, stoppedWatchingRemote]);
+    const activeSharerIds = new Set(
+      room.peers
+        .filter((peer) => peer.sharing && peer.streamId)
+        .map((peer) => peer.id),
+    );
+    room.setScreenSubscriptions(subscribedPeerIds.filter((peerId) => activeSharerIds.has(peerId)));
+  }, [room.peers, room.setScreenSubscriptions, subscribedPeerIds]);
 
   useEffect(() => {
     const activePeerIds = new Set(room.peers.map((peer) => peer.id));
@@ -100,15 +99,21 @@ export function Room({
   };
 
   const focusPeer = (peerId: string) => {
-    setStoppedWatchingRemote(false);
+    setSubscribedPeerIds((current) => current.includes(peerId) ? current : [...current, peerId]);
     setFocusedPeerId(peerId);
     setStageSource("remote");
   };
 
+  const stopWatchingPeer = (peerId: string) => {
+    setSubscribedPeerIds((current) => current.filter((subscribedPeerId) => subscribedPeerId !== peerId));
+    if (peerId === focusedPeerId) {
+      setFocusedPeerId(null);
+      if (stageSource === "remote") setStageSource("none");
+    }
+  };
+
   const stopWatchingRemote = () => {
-    setStoppedWatchingRemote(true);
-    setFocusedPeerId(null);
-    setStageSource("none");
+    if (focusedPeerId) stopWatchingPeer(focusedPeerId);
   };
 
   const changeVoiceVolume = (peerId: string, volume: number) => {
@@ -154,8 +159,10 @@ export function Room({
         localViewerCount={room.localViewerCount}
         peers={room.peers}
         focusedPeerId={focusedPeerId}
+        subscribedPeerIds={subscribedPeerIds}
         onFocusPeer={focusPeer}
         onStopWatchingRemote={stopWatchingRemote}
+        onStopWatchingPeer={stopWatchingPeer}
         stageSource={stageSource}
         onStageSourceChange={setStageSource}
         remoteStreams={room.remoteStreams}
