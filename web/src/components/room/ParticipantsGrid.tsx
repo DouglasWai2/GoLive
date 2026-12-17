@@ -11,6 +11,9 @@ type ParticipantsGridProps = {
   localViewerCount: number;
   localMicMuted: boolean;
   peers: Peer[];
+  remoteStreams: Record<string, MediaStream>;
+  remoteConnectionStates: Record<string, PeerConnectionState>;
+  remoteStats: Record<string, RemoteVideoStats | null>;
   focusedPeerId: string | null;
   focusedStream: MediaStream | null;
   focusedConnectionState?: PeerConnectionState;
@@ -34,16 +37,17 @@ type ParticipantsGridProps = {
   onStopWatchingRemote: () => void;
 };
 
-export function ParticipantsGrid({ displayMode, localName, localStream, localViewerCount, localMicMuted, peers, focusedPeerId, focusedStream, focusedConnectionState, focusedStats, hideFocusedVideo, statsEnabled, volume, muted, onVolumeChange, onToggleMute, onToggleStats, onLocalFullscreen, onRemoteFullscreen, fullscreenPeerId, speakingPeerIds, status, onFocusPeer, onFocusLocal, onOpenParticipants, onMinimizeRemote, onStopWatchingRemote }: ParticipantsGridProps) {
+export function ParticipantsGrid({ displayMode, localName, localStream, localViewerCount, localMicMuted, peers, remoteStreams, remoteConnectionStates, remoteStats, focusedPeerId, focusedStream, focusedConnectionState, focusedStats, hideFocusedVideo, statsEnabled, volume, muted, onVolumeChange, onToggleMute, onToggleStats, onLocalFullscreen, onRemoteFullscreen, fullscreenPeerId, speakingPeerIds, status, onFocusPeer, onFocusLocal, onOpenParticipants, onMinimizeRemote, onStopWatchingRemote }: ParticipantsGridProps) {
   const gridRef = useRef<HTMLDivElement>(null);
   const previousPositions = useRef<Map<string, DOMRect>>(new Map());
   const animations = useRef<Map<string, Animation>>(new Map());
   const participants = [
-    { id: LOCAL_SPEAKER_ID, name: localName, sharing: Boolean(localStream), micMuted: localMicMuted, voiceJoined: true, local: true },
+    { id: LOCAL_SPEAKER_ID, name: localName, sharing: Boolean(localStream), streamId: undefined, micMuted: localMicMuted, voiceJoined: true, local: true },
     ...peers.map((peer) => ({
       id: peer.id,
       name: peer.name,
       sharing: peer.sharing && Boolean(peer.streamId),
+      streamId: peer.streamId,
       micMuted: peer.micMuted,
       voiceJoined: peer.voiceJoined,
       local: false,
@@ -123,7 +127,19 @@ export function ParticipantsGrid({ displayMode, localName, localStream, localVie
           const isFocusedRemote = !participant.local && participant.id === focusedPeerId;
           const thumbnail = participant.local
             ? displayMode === "grid" ? localStream : null
-            : isFocusedRemote && !hideFocusedVideo ? focusedStream : null;
+            : displayMode === "grid" && participant.sharing && participant.streamId
+              ? remoteStreams[participant.streamId] ?? null
+              : isFocusedRemote && !hideFocusedVideo ? focusedStream : null;
+          const connectionState = participant.local
+            ? undefined
+            : isFocusedRemote
+              ? focusedConnectionState
+              : participant.streamId ? remoteConnectionStates[participant.streamId] : undefined;
+          const remoteStreamStats = participant.local
+            ? null
+            : isFocusedRemote
+              ? focusedStats
+              : participant.streamId ? remoteStats[participant.streamId] ?? null : null;
           const remoteDisplayMode = isFocusedRemote && (displayMode === "stage" || displayMode === "preview");
           const videoVariant = isFocusedRemote && displayMode === "stage"
             ? "stage"
@@ -143,8 +159,8 @@ export function ParticipantsGrid({ displayMode, localName, localStream, localVie
                     name={participant.name}
                     local={participant.local}
                     viewerCount={participant.local ? localViewerCount : undefined}
-                    state={isFocusedRemote ? focusedConnectionState : undefined}
-                    stats={isFocusedRemote && statsEnabled ? focusedStats : null}
+                    state={connectionState}
+                    stats={statsEnabled ? remoteStreamStats : null}
                     statsEnabled={statsEnabled}
                     variant={videoVariant}
                     volume={volume}
@@ -157,7 +173,6 @@ export function ParticipantsGrid({ displayMode, localName, localStream, localVie
                     onFullscreen={participant.local ? onLocalFullscreen : onRemoteFullscreen}
                     onMinimize={remoteDisplayMode && displayMode === "stage" ? onMinimizeRemote : undefined}
                     onStopWatching={remoteDisplayMode ? onStopWatchingRemote : undefined}
-                    onSelect={!isFocusedRemote && participant.sharing ? focus : undefined}
                   />
                 </div>
               ) : <span className="grid-person-avatar" aria-hidden="true">{participant.name.slice(0, 1).toUpperCase()}</span>}

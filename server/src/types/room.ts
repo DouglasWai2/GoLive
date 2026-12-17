@@ -15,7 +15,7 @@ export type Client = Peer & {
   userId?: string;
   socket: WebSocket;
   connectedAt: string;
-  subscribedStreamId?: string;
+  subscribedStreamIds?: Set<string>;
 };
 
 export type RoomParticipantSnapshot = Readonly<Peer & {

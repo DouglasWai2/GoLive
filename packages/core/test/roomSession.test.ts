@@ -1326,6 +1326,141 @@ test("keeps the focused screen subscribed when another sharer starts and refresh
   }
 });
 
+test("subscribes to multiple active screens and maintains an independent peer connection for each", async () => {
+  const originalWebSocket = globalThis.WebSocket;
+  const connections: FakePeerConnection[] = [];
+  const remoteStreams = new Map<string, MediaStream | null>();
+  const firstStreamId = "88888888-8888-4888-8888-888888888881";
+  const secondStreamId = "88888888-8888-4888-8888-888888888882";
+
+  globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
+  const adapter = {
+    getDisplayMedia: async () => { throw new Error("not used"); },
+    isCaptureRejected: () => false,
+    serializeCandidate: (candidate) => candidate as IceCandidateInit,
+    createPeerConnection: () => {
+      const connection = new FakePeerConnection();
+      connections.push(connection);
+      return connection as unknown as RTCPeerConnection;
+    },
+  } as PlatformAdapter;
+  const session = new RoomSession(
+    {
+      onStatus: () => {},
+      onPeers: () => {},
+      onLocalStream: () => {},
+      onIsStartingShare: () => {},
+      onRemoteStream: (streamId, stream) => remoteStreams.set(streamId, stream),
+      onConnectionState: () => {},
+      onRemoteStats: () => {},
+      onOutboundStats: () => {},
+      onError: () => {},
+    },
+    { baseUrl: "https://signal.example.com", adapter },
+  );
+
+  try {
+    session.start("room-id", "Web viewer", "room-token");
+    const socket = FakeSocket.instance;
+    assert.ok(socket);
+    socket.open();
+    socket.receive({ type: "authenticated" });
+    socket.receive({
+      type: "room-state",
+      selfId: "web-viewer",
+      peers: [
+        {
+          id: "native-one",
+          name: "Native one",
+          sharing: true,
+          streamId: firstStreamId,
+          voiceJoined: false,
+          micMuted: true,
+        },
+        {
+          id: "native-two",
+          name: "Native two",
+          sharing: true,
+          streamId: secondStreamId,
+          voiceJoined: false,
+          micMuted: true,
+        },
+      ],
+    });
+
+    session.setScreenSubscriptions(["native-one", "native-two"]);
+    assert.ok(socket.sent.some((message) => (
+      message.type === "subscriptions"
+      && Array.isArray(message.streamIds)
+      && message.streamIds.includes(firstStreamId)
+      && message.streamIds.includes(secondStreamId)
+    )));
+
+    socket.receive({
+      type: "signal",
+      from: "native-one",
+      channel: "screen",
+      streamId: firstStreamId,
+      data: { type: "offer", sdp: "first-screen-offer" },
+    });
+    socket.receive({
+      type: "signal",
+      from: "native-two",
+      channel: "screen",
+      streamId: secondStreamId,
+      data: { type: "offer", sdp: "second-screen-offer" },
+    });
+    await flushAsyncWork();
+
+    assert.equal(connections.length, 2);
+    assert.equal(connections[0]?.remoteDescription?.sdp, "first-screen-offer");
+    assert.equal(connections[1]?.remoteDescription?.sdp, "second-screen-offer");
+
+    const firstTrack: MediaTrack = {
+      id: "first-screen-track",
+      kind: "video",
+      enabled: true,
+      stop: () => {},
+      addEventListener: () => {},
+    };
+    const firstStream: MediaStream = {
+      id: "first-screen",
+      getTracks: () => [firstTrack],
+      getVideoTracks: () => [firstTrack],
+      getAudioTracks: () => [],
+    };
+    const secondTrack: MediaTrack = {
+      id: "second-screen-track",
+      kind: "video",
+      enabled: true,
+      stop: () => {},
+      addEventListener: () => {},
+    };
+    const secondStream: MediaStream = {
+      id: "second-screen",
+      getTracks: () => [secondTrack],
+      getVideoTracks: () => [secondTrack],
+      getAudioTracks: () => [],
+    };
+    connections[0]?.ontrack?.({ track: firstTrack, streams: [firstStream] });
+    connections[1]?.ontrack?.({ track: secondTrack, streams: [secondStream] });
+    assert.equal(remoteStreams.get(firstStreamId), firstStream);
+    assert.equal(remoteStreams.get(secondStreamId), secondStream);
+
+    session.setScreenSubscriptions(["native-two"]);
+    assert.equal(connections[0]?.connectionState, "closed");
+    assert.notEqual(connections[1]?.connectionState, "closed");
+    assert.equal(remoteStreams.get(firstStreamId), null);
+    assert.ok(socket.sent.some((message) => (
+      message.type === "subscribe" && message.streamId === secondStreamId
+    )));
+  } finally {
+    session.stop();
+    globalThis.WebSocket = originalWebSocket;
+    FakeSocket.instance = null;
+  }
+});
+
 test("defaults display audio on and publishes the captured audio track", async () => {
   const originalWebSocket = globalThis.WebSocket;
   let requestedConstraints: Parameters<PlatformAdapter["getDisplayMedia"]>[0] | null = null;

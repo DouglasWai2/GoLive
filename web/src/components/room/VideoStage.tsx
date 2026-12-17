@@ -54,6 +54,13 @@ type VideoStageProps = {
   onParticipantsOpenChange: (open: boolean) => void;
 };
 
+type CinemaScreenOverride = {
+  stream: MediaStream;
+  peerId: string;
+  streamId: string;
+  name: string;
+};
+
 const STATS_STORAGE_KEY = "golive.stats.enabled";
 const VOLUME_STORAGE_KEY = "golive.volume";
 const MUTED_STORAGE_KEY = "golive.muted";
@@ -65,6 +72,7 @@ function isNotAllowedError(error: unknown): boolean {
 export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId, onFocusPeer, onStopWatchingRemote, stageSource, onStageSourceChange, remoteStreams, connectionStates, remoteStats, outboundStats, localQuality, localName, status, localMicMuted, deafened, voicePlaybackSettings, speakingPeerIds, onVoiceVolumeChange, onTogglePeerVoiceMute, onLeaveDisconnected, participantsPanelRef, onParticipantsOpenChange }: VideoStageProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fullscreenPeerId, setFullscreenPeerId] = useState<string | null>(null);
+  const [cinemaScreenOverride, setCinemaScreenOverride] = useState<CinemaScreenOverride | null>(null);
   const [showCinemaControls, setShowCinemaControls] = useState(false);
   const [cinemaAudioBlocked, setCinemaAudioBlocked] = useState(false);
   const [cinemaPlaybackBlocked, setCinemaPlaybackBlocked] = useState(false);
@@ -93,19 +101,26 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
   const cinemaRef = useRef<HTMLDivElement>(null);
   const cinemaVideoRef = useRef<HTMLVideoElement>(null);
   const cinemaControlsTimer = useRef<number | null>(null);
-  const previewPosition = useDraggablePreview();
-  const previewRef = previewPosition.previewRef;
 
   const activeSharers = peers.filter((peer) => peer.sharing && Boolean(peer.streamId));
   const focusedPeer = activeSharers.find((peer) => peer.id === focusedPeerId);
   const focusedStreamId = focusedPeer?.streamId ?? null;
   const focusedStream = focusedStreamId ? remoteStreams[focusedStreamId] ?? null : null;
-  const cinemaPeer = focusedStream ? focusedPeer : undefined;
-  const cinemaStream = focusedStream;
+  const overridePeer = cinemaScreenOverride
+    ? activeSharers.find((peer) => (
+      peer.id === cinemaScreenOverride.peerId
+      && peer.streamId === cinemaScreenOverride.streamId
+    ))
+    : undefined;
+  const cinemaPeer = cinemaScreenOverride ? overridePeer : focusedStream ? focusedPeer : undefined;
+  const cinemaStream = cinemaScreenOverride?.stream ?? focusedStream;
   const cinemaHasAudio = Boolean(cinemaStream?.getAudioTracks().length);
-  const cinemaName = cinemaPeer?.name ?? "";
-  const cinemaStats = focusedStreamId ? remoteStats[focusedStreamId] ?? null : null;
-  const cinemaConnectionState = focusedStreamId ? connectionStates[focusedStreamId] : undefined;
+  const cinemaName = cinemaScreenOverride
+    ? overridePeer?.name ?? cinemaScreenOverride.name
+    : cinemaPeer?.name ?? "";
+  const cinemaStreamId = cinemaScreenOverride?.streamId ?? focusedStreamId;
+  const cinemaStats = cinemaStreamId ? remoteStats[cinemaStreamId] ?? null : null;
+  const cinemaConnectionState = cinemaStreamId ? connectionStates[cinemaStreamId] : undefined;
   const cinemaPlaybackPhase = useVideoPlaybackState(
     cinemaVideoRef,
     cinemaStream,
@@ -128,6 +143,10 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
     : mainSource === "remote" && localStream
       ? "local"
       : null;
+  const previewPosition = useDraggablePreview(
+    previewSource === "local" ? "bottom-left" : "bottom-right",
+  );
+  const previewRef = previewPosition.previewRef;
   const participantGridDisplay: "grid" | "stage" | "preview" | "hidden" = showParticipantGrid
     ? "grid"
     : mainSource === "remote"
@@ -186,6 +205,7 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
       const element = getFullscreenElement();
       setIsFullscreen(element === cinemaRef.current);
       setFullscreenPeerId(element instanceof HTMLElement ? element.dataset.peerId ?? null : null);
+      if (element !== cinemaRef.current) setCinemaScreenOverride(null);
     };
 
     document.addEventListener("fullscreenchange", onChange);
@@ -198,6 +218,16 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
       document.removeEventListener("mozfullscreenchange", onChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (!cinemaScreenOverride) return;
+    const screenIsActive = peers.some((peer) => (
+      peer.id === cinemaScreenOverride.peerId
+      && peer.sharing
+      && peer.streamId === cinemaScreenOverride.streamId
+    ));
+    if (!screenIsActive) setCinemaScreenOverride(null);
+  }, [cinemaScreenOverride, peers]);
 
   useEffect(() => {
     if (!isFullscreen) {
@@ -414,10 +444,20 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
 
     if (!cinemaRef.current) return;
 
+    const selectedPeer = activeSharers.find((peer) => peer.id === tile.dataset.peerId);
+    const selectedStream = sourceVideo.srcObject as MediaStream | null;
+    if (selectedPeer?.streamId && selectedStream) {
+      setCinemaScreenOverride({
+        stream: selectedStream,
+        peerId: selectedPeer.id,
+        streamId: selectedPeer.streamId,
+        name: selectedPeer.name,
+      });
+    }
     if (cinemaVideoRef.current) {
       cinemaVideoRef.current.volume = volume;
       cinemaVideoRef.current.muted = muted || cinemaAudioBlocked;
-      cinemaVideoRef.current.srcObject = cinemaStream;
+      cinemaVideoRef.current.srcObject = selectedStream ?? cinemaStream;
     }
 
     try {
@@ -555,9 +595,12 @@ export function VideoStage({ localStream, localViewerCount, peers, focusedPeerId
             localViewerCount={localViewerCount}
             localMicMuted={localMicMuted}
             peers={peers}
+            remoteStreams={remoteStreams}
+            remoteConnectionStates={connectionStates}
+            remoteStats={remoteStats}
             focusedPeerId={focusedPeerId}
             focusedStream={focusedStream}
-            focusedConnectionState={cinemaConnectionState}
+            focusedConnectionState={focusedStreamId ? connectionStates[focusedStreamId] : undefined}
             hideFocusedVideo={isFullscreen}
             focusedStats={statsEnabled && focusedStreamId ? remoteStats[focusedStreamId] ?? null : null}
             volume={volume}

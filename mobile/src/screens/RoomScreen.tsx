@@ -62,7 +62,7 @@ export function RoomScreen({
   >(null);
   const [focusedPeerId, setFocusedPeerId] = useState<string | null>(null);
   const [stoppedWatchingRemote, setStoppedWatchingRemote] = useState(false);
-  const [stageSource, setStageSource] = useState<"local" | "remote" | "none">("remote");
+  const [stageSource, setStageSource] = useState<"local" | "remote" | "none">("none");
   const [globalVoiceVolume, setGlobalVoiceVolume] = useState(1);
   const [voicePlaybackSettings, setVoicePlaybackSettings] = useState<Record<string, VoicePlaybackSettings>>({});
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
@@ -89,7 +89,7 @@ export function RoomScreen({
     setError,
     startSharing,
     stopSharing,
-    focusPeer: setFocusedRemotePeer,
+    setScreenSubscriptions,
     setMicrophoneMuted,
     deafened,
     setDeafened,
@@ -136,8 +136,17 @@ export function RoomScreen({
   }, [focusedPeerId, peers, stoppedWatchingRemote]);
 
   useEffect(() => {
-    setFocusedRemotePeer(focusedPeerId);
-  }, [focusedPeerId, setFocusedRemotePeer]);
+    const activeSharers = peers.filter((peer) => peer.sharing && peer.streamId);
+    const subscribedPeerIds = stoppedWatchingRemote
+      ? []
+      : stageSource === "none"
+        ? activeSharers.map((peer) => peer.id)
+        : [
+            activeSharers.find((peer) => peer.id === focusedPeerId)?.id
+              ?? activeSharers[0]?.id,
+          ].filter((peerId): peerId is string => Boolean(peerId));
+    setScreenSubscriptions(subscribedPeerIds);
+  }, [focusedPeerId, peers, setScreenSubscriptions, stageSource, stoppedWatchingRemote]);
 
   useEffect(() => {
     const activePeerIds = new Set(peers.map((peer) => peer.id));
@@ -164,15 +173,21 @@ export function RoomScreen({
   }, [fullscreenTarget, localStream, peers, remoteStreams]);
 
   useEffect(() => {
-    const streamVolume = audioPreferencesReady && !muted ? volume : 0;
-
-    for (const stream of Object.values(remoteStreams)) {
+    const activeAudioStreamId = stageSource === "none"
+      ? null
+      : peers.find((peer) => peer.id === focusedPeerId && peer.sharing)?.streamId ?? null;
+    for (const [streamId, stream] of Object.entries(remoteStreams)) {
+      const streamVolume = audioPreferencesReady
+        && !muted
+        && streamId === activeAudioStreamId
+        ? volume
+        : 0;
       for (const track of stream.getAudioTracks()) {
         (track as typeof track & { _setVolume?: (volume: number) => void })
           ._setVolume?.(streamVolume);
       }
     }
-  }, [audioPreferencesReady, muted, remoteStreams, volume]);
+  }, [audioPreferencesReady, focusedPeerId, muted, peers, remoteStreams, stageSource, volume]);
 
   const changeVolume = (next: number) => {
     setVolume(next);
@@ -324,7 +339,20 @@ export function RoomScreen({
       <View style={styles.header}>
         <View style={styles.headerTop}>
           <Brand compact />
+          <View style={styles.roomIdentity}>
+            <Text style={styles.roomLabel}>ROOM</Text>
+            <Text style={styles.roomId} numberOfLines={1}>{roomId}</Text>
+          </View>
           <View style={styles.headerActions}>
+            <View style={styles.socketState} accessible accessibilityLabel={`Connection ${status}`}>
+              <View style={[
+                styles.statusDot,
+                status === "connected" && styles.statusConnected,
+                status === "reconnecting" && styles.statusReconnecting,
+                status === "disconnected" && styles.statusDisconnected,
+              ]} />
+              {!compactHeader ? <Text style={styles.statusText}>{status}</Text> : null}
+            </View>
             <Pressable
               style={({ pressed }) => [
                 styles.inviteButton,
@@ -347,23 +375,6 @@ export function RoomScreen({
                 <CopyIcon color="#b5b5ad" />
               )}
             </Pressable>
-          </View>
-        </View>
-        <View style={styles.headerMeta}>
-          <View style={styles.roomIdentity}>
-            <Text style={styles.roomLabel}>Room</Text>
-            <Text style={styles.roomId} numberOfLines={1}>{roomId}</Text>
-          </View>
-          <View style={styles.metaRight}>
-            <View style={styles.socketState} accessible accessibilityLabel={`Connection ${status}`}>
-              <View style={[
-                styles.statusDot,
-                status === "connected" && styles.statusConnected,
-                status === "reconnecting" && styles.statusReconnecting,
-                status === "disconnected" && styles.statusDisconnected,
-              ]} />
-              {!compactHeader ? <Text style={styles.statusText}>{status}</Text> : null}
-            </View>
           </View>
         </View>
       </View>
@@ -464,8 +475,10 @@ export function RoomScreen({
                 localSpeaking={speakingPeerIds.has("__local_voice__")}
                 speakingPeerIds={speakingPeerIds}
                 peers={peers}
+                remoteStreams={remoteStreams}
+                remoteConnectionStates={connectionStates}
+                remoteStats={remoteStats}
                 focusedPeerId={focusedPeerId}
-                focusedStream={focusedStream}
                 onFocusPeer={focusRemotePeer}
                 onFocusLocal={focusLocalScreen}
                 onOpenParticipants={() => setParticipantsVisible(true)}
@@ -546,7 +559,7 @@ export function RoomScreen({
             ) : null}
 
             {previewSource === "remote" && focusedPeer ? (
-              <DraggablePreview stageSize={stageSize} style={[styles.preview, { width: Math.min(width * 0.34, 200) }]}>
+              <DraggablePreview stageSize={stageSize} style={[styles.preview, styles.localPreview, { width: Math.min(width * 0.34, 200) }]}>
                 {focusedStream ? (
                   <VideoTile
                     stream={focusedStream}
@@ -645,18 +658,16 @@ export function RoomScreen({
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.room },
-  header: { borderBottomWidth: 1, borderBottomColor: colors.line, paddingHorizontal: 16 },
-  headerTop: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  header: { height: 56, borderBottomWidth: 1, borderBottomColor: colors.line, paddingHorizontal: 10, justifyContent: "center" },
+  headerTop: { height: 55, flexDirection: "row", alignItems: "center", gap: 8 },
   headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
   inviteButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "#373732", borderRadius: radii.round, backgroundColor: "transparent" },
   inviteButtonSuccess: { borderColor: "rgba(201,255,66,0.7)" },
   inviteButtonDisabled: { opacity: 0.9 },
   leaveText: { color: colors.redText, fontSize: 11, fontWeight: "600" },
-  headerMeta: { minHeight: 30, borderTopWidth: 1, borderTopColor: "#23231f", flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  roomIdentity: { minWidth: 0, flexDirection: "row", alignItems: "center", gap: 7, flexShrink: 1 },
+  roomIdentity: { minWidth: 0, flex: 1, marginHorizontal: 2, flexDirection: "row", alignItems: "center", gap: 5 },
   roomLabel: { ...technicalText, color: colors.dim, fontSize: 7 },
-  roomId: { color: "#bbb9af", fontFamily: "monospace", fontSize: 10, flexShrink: 1 },
-  metaRight: { flexDirection: "row", alignItems: "center", gap: 10, marginLeft: 8 },
+  roomId: { color: "#bbb9af", fontFamily: "monospace", fontSize: 9, flex: 1, flexShrink: 1 },
   socketState: { flexDirection: "row", alignItems: "center", gap: 6 },
   statusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#77776f" },
   statusConnected: { backgroundColor: colors.acid, shadowColor: colors.acid, shadowOpacity: 0.5, shadowRadius: 5 },
@@ -671,12 +682,12 @@ const styles = StyleSheet.create({
   errorText: { color: colors.redText, fontSize: 12, flex: 1 },
   errorClose: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   content: { flex: 1, minHeight: 0, paddingBottom: 92 },
-  stage: { flex: 1, minHeight: 0, paddingHorizontal: 12, paddingTop: 10 },
+  stage: { width: "100%", flex: 1, minHeight: 0, paddingHorizontal: 5, paddingTop: 5 },
   connectionNotice: { minHeight: 38, paddingHorizontal: 14, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: "#3b3b36", backgroundColor: "#1a1a17", flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   connectionNoticeDisconnected: { borderBottomColor: "rgba(255,93,74,0.35)" },
   connectionNoticeText: { flex: 1, color: "#e5bf6b", fontSize: 10 },
   connectionNoticeError: { color: colors.redText },
-  callStage: { flex: 1, minHeight: 220, position: "relative", overflow: "hidden", borderWidth: 1, borderColor: "#32322d", backgroundColor: colors.surface, padding: 7 },
+  callStage: { width: "100%", flex: 1, minHeight: 220, position: "relative", overflow: "hidden", borderWidth: 1, borderColor: "#32322d", backgroundColor: colors.surface, padding: 5 },
   callStageContent: { flex: 1, minHeight: 0, position: "relative" },
   localStage: { flex: 1, minHeight: 0, position: "relative" },
   localMinimize: { position: "absolute", zIndex: 5, top: 12, right: 12, width: 44, height: 44, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "#3d3d36", borderRadius: radii.control, backgroundColor: "rgba(16,16,14,0.9)" },
@@ -690,7 +701,8 @@ const styles = StyleSheet.create({
   stageActionText: { color: colors.paper, fontSize: 10, fontWeight: "600" },
   stopWatchingAction: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 12, borderWidth: 1, borderColor: "rgba(255,93,74,0.35)", borderRadius: radii.control },
   stopWatchingText: { color: colors.redText, fontSize: 10, fontWeight: "600" },
-  preview: { position: "absolute", zIndex: 4, right: 12, bottom: 76, aspectRatio: 16 / 10, maxHeight: "42%", overflow: "hidden", borderWidth: 1, borderColor: "#56564e", borderRadius: radii.control, backgroundColor: colors.black },
+  preview: { position: "absolute", zIndex: 4, right: 8, bottom: 76, aspectRatio: 16 / 10, maxHeight: "42%", overflow: "hidden", borderWidth: 1, borderColor: "#56564e", borderRadius: radii.control, backgroundColor: colors.black },
+  localPreview: { left: 8, right: undefined },
   previewWaiting: { flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center", backgroundColor: "#11110f" },
   emptyLeaveButton: { minHeight: 40, paddingHorizontal: 12, borderWidth: 1, borderColor: "rgba(255,93,74,0.35)", borderRadius: radii.control, alignItems: "center", justifyContent: "center" },
   pressed: { opacity: 0.7 },

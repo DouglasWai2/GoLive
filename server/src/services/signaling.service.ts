@@ -15,6 +15,7 @@ const MESSAGE_WINDOW_MS = 10_000;
 const MAX_QUEUED_MESSAGES = 64;
 const MAX_QUEUED_BYTES = 512 * 1024;
 const MAX_PEERS_PER_ROOM = 10;
+const MAX_SCREEN_SUBSCRIPTIONS = MAX_PEERS_PER_ROOM - 1;
 const AUTH_TIMEOUT_MS = 10_000;
 const SESSION_REPLACED_CODE = 4001;
 const SESSION_REJECTED_CODE = 4003;
@@ -452,8 +453,8 @@ export class SignalingService {
       const isCandidate = Boolean(signal.candidate) || Array.isArray(signal.candidates);
       const isPublisher = client.sharing
         && client.streamId === streamId
-        && target.subscribedStreamId === streamId;
-      const isSubscriber = client.subscribedStreamId === streamId
+        && target.subscribedStreamIds?.has(streamId) === true;
+      const isSubscriber = client.subscribedStreamIds?.has(streamId) === true
         && target.sharing
         && target.streamId === streamId;
 
@@ -565,9 +566,12 @@ export class SignalingService {
         return;
       }
 
-      if (client.subscribedStreamId !== message.streamId) {
+      if (
+        client.subscribedStreamIds?.size !== 1
+        || !client.subscribedStreamIds.has(message.streamId)
+      ) {
         this.unsubscribeClient(roomId, client);
-        client.subscribedStreamId = message.streamId;
+        client.subscribedStreamIds = new Set([message.streamId]);
         send(owner.socket, {
           type: "stream-subscriber",
           peerId: client.id,
@@ -581,6 +585,46 @@ export class SignalingService {
         streamId: message.streamId,
         ownerPeerId: owner.id,
       });
+      return;
+    }
+
+    if (message.type === "subscriptions") {
+      const roomClients = [...room.values()];
+      const owners = new Map(
+        roomClients
+          .filter((peer) => peer.sharing && peer.streamId && peer.id !== client.id)
+          .map((peer) => [peer.streamId!, peer]),
+      );
+      const requested = new Map<string, Client>();
+      for (const streamId of message.streamIds) {
+        const owner = owners.get(streamId);
+        if (!owner) {
+          send(socket, {
+            type: "error",
+            code: "STREAM_UNAVAILABLE",
+            message: "This screen is no longer available.",
+            streamId,
+          });
+          continue;
+        }
+        requested.set(streamId, owner);
+      }
+
+      for (const streamId of client.subscribedStreamIds ?? []) {
+        if (!requested.has(streamId)) this.unsubscribeClient(roomId, client, streamId);
+      }
+      for (const [streamId, owner] of requested) {
+        if (client.subscribedStreamIds?.has(streamId)) continue;
+        client.subscribedStreamIds ??= new Set();
+        client.subscribedStreamIds.add(streamId);
+        send(owner.socket, {
+          type: "stream-subscriber",
+          peerId: client.id,
+          streamId,
+          subscribed: true,
+        });
+      }
+      return;
     }
 
     if (message.type === "ping") {
@@ -598,22 +642,27 @@ export class SignalingService {
     }
   }
 
-  private unsubscribeClient(roomId: string, client: Client): void {
-    const streamId = client.subscribedStreamId;
-    if (!streamId) return;
+  private unsubscribeClient(roomId: string, client: Client, onlyStreamId?: string): void {
+    const subscriptions = client.subscribedStreamIds;
+    if (!subscriptions?.size) return;
 
-    delete client.subscribedStreamId;
-    const owner = [...(this.rooms.findRoom(roomId)?.values() ?? [])].find(
-      (peer) => peer.sharing && peer.streamId === streamId,
-    );
-    if (owner) {
-      send(owner.socket, {
-        type: "stream-subscriber",
-        peerId: client.id,
-        streamId,
-        subscribed: false,
-      });
+    const streamIds = onlyStreamId ? [onlyStreamId] : [...subscriptions];
+    for (const streamId of streamIds) {
+      if (!subscriptions.delete(streamId)) continue;
+      const owner = [...(this.rooms.findRoom(roomId)?.values() ?? [])].find(
+        (peer) => peer.sharing && peer.streamId === streamId,
+      );
+      if (owner) {
+        send(owner.socket, {
+          type: "stream-subscriber",
+          peerId: client.id,
+          streamId,
+          subscribed: false,
+        });
+      }
     }
+
+    if (subscriptions.size === 0) delete client.subscribedStreamIds;
   }
 
   private stopSharing(
@@ -626,8 +675,8 @@ export class SignalingService {
     if (!streamId) return;
 
     for (const viewer of this.rooms.findRoom(roomId)?.values() ?? []) {
-      if (viewer.subscribedStreamId !== streamId) continue;
-      delete viewer.subscribedStreamId;
+      if (!viewer.subscribedStreamIds?.delete(streamId)) continue;
+      if (viewer.subscribedStreamIds.size === 0) delete viewer.subscribedStreamIds;
       send(viewer.socket, { type: "subscription-ended", streamId });
     }
   }
@@ -738,6 +787,17 @@ function parseMessage(raw: Buffer | ArrayBuffer | Buffer[]): ClientMessage | nul
       && (message.streamId === null || isValidStreamId(message.streamId))
     ) {
       return { type: "subscribe", streamId: message.streamId as string | null };
+    }
+
+    if (
+      message.type === "subscriptions"
+      && hasOnlyKeys(message, ["type", "streamIds"])
+      && Array.isArray(message.streamIds)
+      && message.streamIds.length <= MAX_SCREEN_SUBSCRIPTIONS
+      && message.streamIds.every(isValidStreamId)
+      && new Set(message.streamIds).size === message.streamIds.length
+    ) {
+      return { type: "subscriptions", streamIds: message.streamIds as string[] };
     }
 
     if (

@@ -224,7 +224,7 @@ test("forwards bounded voice candidate batches as individual signals", async () 
   }
 });
 
-test("allows concurrent screen shares and enforces one authorized focused subscription", async () => {
+test("allows concurrent screen shares and multiple authorized subscriptions", async () => {
   const rooms = new RoomService();
   const alice = rooms.createRoomSession("multi-stream-room", "Alice");
   assert.ok(alice);
@@ -333,25 +333,48 @@ test("allows concurrent screen shares and enforces one authorized focused subscr
       screenCandidates.map((candidate) => ({ candidate })),
     );
 
-    const aliceUnsubscribed = waitFor(aliceSocket, (message) => (
-      message.type === "stream-subscriber"
-      && message.peerId === carol.sessionId
-      && message.subscribed === false
-    ));
     const bobSubscribed = waitFor(bobSocket, (message) => (
       message.type === "stream-subscriber"
       && message.peerId === carol.sessionId
       && message.subscribed === true
     ));
-    carolSocket.receive({ type: "subscribe", streamId: bobStreamId });
-    assert.equal((await waitFor(carolSocket, (message) => (
-      message.type === "subscription-accepted" && message.streamId === bobStreamId
-    ))).streamId, bobStreamId);
-    await Promise.all([aliceUnsubscribed, bobSubscribed]);
-    assert.equal(
-      rooms.getClient("multi-stream-room", carol.sessionId)?.subscribedStreamId,
-      bobStreamId,
+    carolSocket.receive({ type: "subscriptions", streamIds: [aliceStreamId, bobStreamId] });
+    await bobSubscribed;
+    const carolClient = rooms.getClient("multi-stream-room", carol.sessionId);
+    assert.deepEqual(
+      [...(carolClient?.subscribedStreamIds ?? [])].sort(),
+      [aliceStreamId, bobStreamId].sort(),
     );
+
+    const legacyAliceUnsubscribed = waitFor(aliceSocket, (message) => (
+      message.type === "stream-subscriber"
+      && message.peerId === carol.sessionId
+      && message.streamId === aliceStreamId
+      && message.subscribed === false
+    ));
+    carolSocket.receive({ type: "subscribe", streamId: bobStreamId });
+    await legacyAliceUnsubscribed;
+    assert.deepEqual([...(carolClient?.subscribedStreamIds ?? [])], [bobStreamId]);
+
+    const aliceResubscribed = waitFor(aliceSocket, (message) => (
+      message.type === "stream-subscriber"
+      && message.peerId === carol.sessionId
+      && message.streamId === aliceStreamId
+      && message.subscribed === true
+    ));
+    carolSocket.receive({ type: "subscriptions", streamIds: [aliceStreamId, bobStreamId] });
+    await aliceResubscribed;
+
+    const aliceUnsubscribed = waitFor(aliceSocket, (message) => (
+      message.type === "stream-subscriber"
+      && message.peerId === carol.sessionId
+      && message.streamId === aliceStreamId
+      && message.subscribed === false
+    ));
+    carolSocket.receive({ type: "subscriptions", streamIds: [bobStreamId] });
+    await aliceUnsubscribed;
+    assert.equal(carolClient?.subscribedStreamIds?.has(aliceStreamId), false);
+    assert.equal(carolClient?.subscribedStreamIds?.has(bobStreamId), true);
 
     const invalidSignal = waitFor(aliceSocket, (message) => (
       message.type === "error" && message.code === "INVALID_STREAM_SIGNAL"
@@ -406,7 +429,7 @@ test("allows concurrent screen shares and enforces one authorized focused subscr
     bobSocket.receive({ type: "sharing", sharing: false, streamId: bobStreamId });
     await ended;
     assert.equal(rooms.getClient("multi-stream-room", bob.sessionId)?.sharing, false);
-    assert.equal(rooms.getClient("multi-stream-room", carol.sessionId)?.subscribedStreamId, undefined);
+    assert.equal(rooms.getClient("multi-stream-room", carol.sessionId)?.subscribedStreamIds, undefined);
 
     const bobRestarted = waitFor(bobSocket, (message) => (
       message.type === "sharing-accepted" && message.sharing === true && message.streamId !== bobStreamId
@@ -428,9 +451,20 @@ test("allows concurrent screen shares and enforces one authorized focused subscr
     carolSocket.receive({ type: "subscribe", streamId: "not-a-stream-id" });
     await invalidSubscription;
     assert.equal(
-      rooms.getClient("multi-stream-room", carol.sessionId)?.subscribedStreamId,
+      rooms.getClient("multi-stream-room", carol.sessionId)?.subscribedStreamIds,
       undefined,
     );
+
+    const oversizedSubscriptions = waitFor(carolSocket, (message) => (
+      message.type === "error" && message.message === "Invalid message."
+    ));
+    carolSocket.receive({
+      type: "subscriptions",
+      streamIds: Array.from({ length: 10 }, (_, index) => (
+        `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`
+      )),
+    });
+    await oversizedSubscriptions;
 
     const bobSubscriber = waitFor(bobSocket, (message) => (
       message.type === "stream-subscriber"
@@ -445,7 +479,7 @@ test("allows concurrent screen shares and enforces one authorized focused subscr
     ));
     bobSocket.close();
     await streamEnded;
-    assert.equal(rooms.getClient("multi-stream-room", carol.sessionId)?.subscribedStreamId, undefined);
+    assert.equal(rooms.getClient("multi-stream-room", carol.sessionId)?.subscribedStreamIds, undefined);
   } finally {
     for (const socket of sockets) socket.close();
   }
