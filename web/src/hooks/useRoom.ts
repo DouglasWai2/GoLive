@@ -176,6 +176,9 @@ export function useRoom(
   const focusPeer = useCallback((peerId: string | null) => {
     sessionRef.current?.focusPeer(peerId);
   }, []);
+  const setScreenSubscriptions = useCallback((peerIds: string[]) => {
+    sessionRef.current?.setScreenSubscriptions(peerIds);
+  }, []);
   const setMicrophoneMuted = async (muted: boolean) => {
     await sessionRef.current?.setMicrophoneMuted(muted);
     if (muted) {
@@ -201,6 +204,7 @@ export function useRoom(
     startSharing,
     stopSharing,
     focusPeer,
+    setScreenSubscriptions,
     setMicrophoneMuted,
   };
 }

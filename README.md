@@ -29,15 +29,20 @@ it with `npm run db:stop`.
 
 Open `http://localhost:5173`, create a room, and open its invite link in another
 browser or incognito window. Enter a different display name in each window, then
-select **Share screen** in either one. Other participants can start sharing at
-the same time; choose which live screen to focus from the screen selector.
+select **Share screen** in either one. Other participants can share at the same
+time; the participant grid shows their live screen previews. Click a preview or
+its participant card to bring that screen to the main stage. Use the fullscreen
+control when you want to expand it fullscreen.
 
 ## Multiple transmissions and focus
 
 Each participant can share one screen at a time, and multiple participants can
-share concurrently. A viewer selects one active remote screen to focus. Only the
-focused screen's video and shared audio are negotiated and received; switching
-focus closes the previous screen connection. Room voice audio remains separate.
+share concurrently. The web and mobile participant grids show live previews of
+active shares; tapping a preview focuses that screen on the main stage, while
+fullscreen is a separate control. In grid mode, mobile subscriptions are
+bounded to the available screen-subscription limit. Focusing one screen on the
+main stage receives only that screen until the viewer returns to the grid. Room
+voice audio remains separate from screen-share audio.
 
 Screen media stays peer-to-peer. The signaling server assigns a fresh ID to each
 share and authorizes subscriptions and screen signals for room members. The

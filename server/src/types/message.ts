@@ -12,6 +12,7 @@ export type ClientMessage =
     }
   | { type: "sharing"; sharing: boolean; streamId?: string }
   | { type: "subscribe"; streamId: string | null }
+  | { type: "subscriptions"; streamIds: string[] }
   | { type: "voice"; joined: boolean; micMuted: boolean }
   | { type: "ping"; timestamp: number };
 

@@ -21,16 +21,17 @@ function clamp(value: number, minimum: number, maximum: number) {
   return Math.min(Math.max(value, minimum), maximum);
 }
 
-export function useDraggablePreview() {
+export function useDraggablePreview(defaultCorner: PreviewCorner = "bottom-right") {
   const previewRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const suppressClickRef = useRef(false);
-  const [corner, setCorner] = useState<PreviewCorner>("bottom-right");
+  const [selectedCorner, setSelectedCorner] = useState<PreviewCorner | null>(null);
+  const corner = selectedCorner ?? defaultCorner;
   const [isDragging, setIsDragging] = useState(false);
   const [positionAnnouncement, setPositionAnnouncement] = useState("");
 
   const setPosition = (next: PreviewCorner) => {
-    setCorner(next);
+    setSelectedCorner(next);
     setPositionAnnouncement(`Preview moved to ${positionLabel(next)}.`);
   };
 

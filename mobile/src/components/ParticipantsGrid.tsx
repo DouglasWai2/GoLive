@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Pressable, StyleSheet, Text, View } from "react-native";
 import type { ViewStyle } from "react-native";
-import type { MediaStream, Peer } from "@golive/core";
+import type {
+  MediaStream,
+  Peer,
+  PeerConnectionState,
+  RemoteVideoStats,
+} from "@golive/core";
 import { MicrophoneIcon, MicrophoneMutedIcon, ScreenIcon, UsersIcon } from "./icons";
 import { VideoTile } from "./VideoTile";
 import { colors, radii, technicalText } from "../theme";
@@ -14,8 +19,10 @@ type ParticipantsGridProps = {
   localSpeaking: boolean;
   speakingPeerIds: Set<string>;
   peers: Peer[];
+  remoteStreams: Record<string, MediaStream>;
+  remoteConnectionStates: Record<string, PeerConnectionState>;
+  remoteStats: Record<string, RemoteVideoStats | null>;
   focusedPeerId: string | null;
-  focusedStream: MediaStream | null;
   onFocusPeer: (peerId: string) => void;
   onFocusLocal: () => void;
   onOpenParticipants: () => void;
@@ -26,6 +33,7 @@ type ParticipantCell = {
   name: string;
   local: boolean;
   sharing: boolean;
+  streamId?: string;
   voiceJoined: boolean;
   micMuted: boolean;
 };
@@ -41,8 +49,10 @@ export function ParticipantsGrid({
   localSpeaking,
   speakingPeerIds,
   peers,
+  remoteStreams,
+  remoteConnectionStates,
+  remoteStats,
   focusedPeerId,
-  focusedStream,
   onFocusPeer,
   onFocusLocal,
   onOpenParticipants,
@@ -95,6 +105,7 @@ export function ParticipantsGrid({
       name: localName,
       local: true,
       sharing: Boolean(localStream),
+      streamId: undefined,
       voiceJoined: true,
       micMuted: localMicMuted,
     },
@@ -103,6 +114,7 @@ export function ParticipantsGrid({
       name: peer.name,
       local: false,
       sharing: peer.sharing && Boolean(peer.streamId),
+      streamId: peer.streamId,
       voiceJoined: peer.voiceJoined ?? false,
       micMuted: peer.micMuted ?? true,
     })),
@@ -176,9 +188,13 @@ export function ParticipantsGrid({
               const isFocusedRemote = !cell.local && cell.id === focusedPeerId;
               const stream = cell.local
                 ? localStream
-                : isFocusedRemote
-                  ? focusedStream
-                  : null;
+                : cell.streamId ? remoteStreams[cell.streamId] ?? null : null;
+              const connectionState = !cell.local && cell.streamId
+                ? remoteConnectionStates[cell.streamId] ?? null
+                : null;
+              const stats = !cell.local && cell.streamId
+                ? remoteStats[cell.streamId] ?? null
+                : null;
               const voiceStatus = !cell.voiceJoined
                 ? "No voice"
                 : cell.micMuted
@@ -196,6 +212,9 @@ export function ParticipantsGrid({
                       stream={stream}
                       name={cell.name}
                       local={cell.local}
+                      state={connectionState}
+                      stats={stats}
+                      statsEnabled={false}
                       small
                       variant="preview"
                     />
@@ -215,7 +234,7 @@ export function ParticipantsGrid({
                       <Text style={styles.sharingText}>
                         {cell.local
                           ? "YOUR SCREEN"
-                          : isFocusedRemote && focusedStream
+                          : isFocusedRemote && stream
                             ? "WATCHING"
                             : isFocusedRemote
                               ? "CONNECTING"

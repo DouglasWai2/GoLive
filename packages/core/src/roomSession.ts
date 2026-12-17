@@ -69,10 +69,10 @@ const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 15_000;
 const SOCKET_PING_INTERVAL_MS = 30_000;
 const SOCKET_PONG_TIMEOUT_MS = 15_000;
-// Screen sharing uses one peer connection per viewer; reduce per-connection
-// getStats() work as fan-out grows while keeping diagnostic updates responsive.
+// Screen sharing uses one peer connection per viewer per stream. Keep stats
+// polling low enough to scale to every other participant in a full room.
 const PEER_STATS_POLL_INTERVAL_MS = 2_000;
-const FOCUSED_STATS_POLL_INTERVAL_MS = 1_000;
+const REMOTE_SCREEN_STATS_POLL_INTERVAL_MS = 2_000;
 const ICE_DISCONNECTED_GRACE_MS = 5000;
 const ICE_RESTART_COOLDOWN_MS = 10_000;
 const OFFER_ANSWER_TIMEOUT_MS = 10_000;
@@ -82,6 +82,7 @@ const STREAM_UNAVAILABLE_MESSAGE =
   "Unable to start stream right now. Try again later.";
 const ICE_CANDIDATE_BATCH_SIZE = 8;
 const ICE_CANDIDATE_BATCH_MS = 500;
+const MAX_REMOTE_SCREEN_SUBSCRIPTIONS = 9;
 
 /*
  * setTimeout/setInterval resolve to `number` in browsers and to a Timeout
@@ -95,6 +96,18 @@ type ScreenCandidateBatch = {
   candidates: IceCandidateInit[];
   timer: TimerHandle;
   isCurrent: () => boolean;
+};
+type RemoteScreenSubscription = {
+  ownerPeerId: string;
+  streamId: string;
+  connection: RTCPeerConnection | null;
+  candidates: unknown[];
+  generation: number;
+  recoveryTimer: TimerHandle | null;
+  statsTimer: ReturnType<typeof setInterval> | null;
+  inboundSample: InboundVideoSample | null;
+  statsInFlight: RTCPeerConnection | null;
+  lastRecoveryAt: number;
 };
 type ShareRequestResult =
   | "accepted"
@@ -152,20 +165,10 @@ export class RoomSession {
   private subscribers = new Set<string>();
   private screenCandidateBatches = new Map<RTCPeerConnection, ScreenCandidateBatch>();
 
-  private focusedPeerId: string | null = null;
-  private focusedOwnerPeerId: string | null = null;
-  private focusedStreamId: string | null = null;
-  private focusedSubscriptionRefresh: string | null = null;
-  private focusedConnection: RTCPeerConnection | null = null;
-  private focusedCandidates: unknown[] = [];
-  private focusedGeneration = 0;
-  private focusedSignalQueues = new Map<string, Promise<void>>();
-  private focusedRecoveryTimer: TimerHandle | null = null;
-  private focusedStatsTimer: TimerHandle | null = null;
-  private focusedInboundSample: InboundVideoSample | null = null;
-  private focusedStatsInFlight: RTCPeerConnection | null = null;
-  private focusedSubscriptionSent = false;
-  private focusedLastRecoveryAt = 0;
+  private desiredScreenPeerIds = new Set<string>();
+  private remoteScreenSubscriptions = new Map<string, RemoteScreenSubscription>();
+  private remoteScreenSignalQueues = new Map<string, Promise<void>>();
+  private serverScreenSubscriptionIds: string[] = [];
 
   private voiceDesired = false;
   private voiceJoined = false;
@@ -250,30 +253,24 @@ export class RoomSession {
     this.sharingAnnounced = false;
     this.joined = false;
 
-    if (this.focusedSubscriptionSent) {
+    if (this.serverScreenSubscriptionIds.length > 0) {
       this.send({ type: "subscribe", streamId: null });
-      this.focusedSubscriptionSent = false;
     }
-    this.closeFocusedConnection();
-    this.focusedPeerId = null;
-    this.focusedOwnerPeerId = null;
-    this.focusedStreamId = null;
-    this.focusedSubscriptionRefresh = null;
+    for (const streamId of Array.from(this.remoteScreenSubscriptions.keys())) {
+      this.closeRemoteScreenSubscription(streamId);
+    }
+    this.desiredScreenPeerIds.clear();
+    this.serverScreenSubscriptionIds = [];
     this.localStreamId = null;
     this.clearSubscribers();
 
     this.signalQueues.clear();
     this.voiceSignalQueues.clear();
-    this.focusedSignalQueues.clear();
+    this.remoteScreenSignalQueues.clear();
 
     for (const timer of this.statsTimers.values()) {
       clearInterval(timer);
     }
-    if (this.focusedStatsTimer) {
-      clearInterval(this.focusedStatsTimer);
-      this.focusedStatsTimer = null;
-    }
-
     this.clearKeepalive();
     this.clearReconnectTimer();
     this.clearVoiceCandidateBatches();
@@ -311,8 +308,6 @@ export class RoomSession {
     this.inboundStatsSamples.clear();
     this.outboundStatsSamples.clear();
     this.statsInFlight.clear();
-    this.focusedStatsInFlight = null;
-    this.focusedInboundSample = null;
     this.iceRecoveryTimers.clear();
     this.lastIceRestartAt.clear();
     this.offerAnswerTimers.clear();
@@ -400,20 +395,17 @@ export class RoomSession {
       }
     }
 
-    if (
-      this.focusedConnection
-      && (
-        this.focusedConnection.connectionState === "disconnected"
-        || this.focusedConnection.connectionState === "failed"
-      )
-      && this.focusedStreamId
-      && this.focusedOwnerPeerId
-    ) {
-      this.scheduleFocusedRecovery(
-        this.focusedStreamId,
-        this.focusedOwnerPeerId,
-        this.focusedConnection,
-      );
+    for (const subscription of this.remoteScreenSubscriptions.values()) {
+      const connection = subscription.connection;
+      if (
+        connection
+        && (
+          connection.connectionState === "disconnected"
+          || connection.connectionState === "failed"
+        )
+      ) {
+        this.scheduleRemoteScreenRecovery(subscription, connection);
+      }
     }
 
     for (const [peerId, connection] of this.voicePeerConnections) {
@@ -861,8 +853,16 @@ export class RoomSession {
   }
 
   focusPeer(peerId: string | null) {
-    this.focusedPeerId = peerId && peerId !== this.selfId ? peerId : null;
-    this.syncFocusedSubscription();
+    this.setScreenSubscriptions(peerId ? [peerId] : []);
+  }
+
+  setScreenSubscriptions(peerIds: string[]) {
+    this.desiredScreenPeerIds = new Set(
+      peerIds
+        .filter((peerId) => peerId && peerId !== this.selfId)
+        .slice(0, MAX_REMOTE_SCREEN_SUBSCRIPTIONS),
+    );
+    this.syncRemoteScreenSubscriptions();
   }
 
   async getVoiceAudioLevels(): Promise<VoiceAudioLevels> {
@@ -992,16 +992,15 @@ export class RoomSession {
       this.sharingRequest = null;
       this.signalQueues.clear();
       this.voiceSignalQueues.clear();
-      this.focusedSignalQueues.clear();
+      this.remoteScreenSignalQueues.clear();
 
       for (const peerId of Array.from(this.peerConnections.keys())) {
         this.closePeer(peerId);
       }
-      this.closeFocusedConnection();
-      this.focusedStreamId = null;
-      this.focusedOwnerPeerId = null;
-      this.focusedSubscriptionSent = false;
-      this.focusedSubscriptionRefresh = null;
+      for (const streamId of Array.from(this.remoteScreenSubscriptions.keys())) {
+        this.closeRemoteScreenSubscription(streamId);
+      }
+      this.serverScreenSubscriptionIds = [];
 
       for (const peerId of Array.from(this.voicePeerConnections.keys())) {
         this.closeVoicePeer(peerId);
@@ -1896,74 +1895,83 @@ export class RoomSession {
     return connection;
   }
 
-  private syncFocusedSubscription() {
+  private syncRemoteScreenSubscriptions() {
     if (!this.joined || this.socket?.readyState !== SOCKET_OPEN) return;
 
-    const focusedPeer = this.focusedPeerId
-      ? this.peers.find((peer) => (
-        peer.id === this.focusedPeerId && peer.sharing && Boolean(peer.streamId)
-      ))
-      : undefined;
-    const nextOwnerPeerId = focusedPeer?.id ?? null;
-    const nextStreamId = focusedPeer?.streamId ?? null;
-    const changed = nextOwnerPeerId !== this.focusedOwnerPeerId
-      || nextStreamId !== this.focusedStreamId;
-
-    if (changed) {
-      this.closeFocusedConnection();
-      this.focusedOwnerPeerId = nextOwnerPeerId;
-      this.focusedStreamId = nextStreamId;
-      this.focusedSubscriptionRefresh = null;
-      this.focusedLastRecoveryAt = 0;
+    const desired = new Map<string, Peer>();
+    for (const peerId of this.desiredScreenPeerIds) {
+      const peer = this.peers.find((candidate) => (
+        candidate.id === peerId && candidate.sharing && Boolean(candidate.streamId)
+      ));
+      if (peer?.streamId) desired.set(peer.streamId, peer);
     }
 
-    if (nextStreamId) {
-      if (changed || !this.focusedSubscriptionSent) {
-        this.send({ type: "subscribe", streamId: nextStreamId });
-        this.focusedSubscriptionSent = true;
+    for (const streamId of this.remoteScreenSubscriptions.keys()) {
+      if (!desired.has(streamId)) this.closeRemoteScreenSubscription(streamId);
+    }
+    for (const [streamId, peer] of desired) {
+      if (!this.remoteScreenSubscriptions.has(streamId)) {
+        this.remoteScreenSubscriptions.set(streamId, {
+          ownerPeerId: peer.id,
+          streamId,
+          connection: null,
+          candidates: [],
+          generation: 0,
+          recoveryTimer: null,
+          statsTimer: null,
+          inboundSample: null,
+          statsInFlight: null,
+          lastRecoveryAt: 0,
+        });
       }
-    } else if (this.focusedSubscriptionSent) {
-      this.send({ type: "subscribe", streamId: null });
-      this.focusedSubscriptionSent = false;
     }
+
+    const nextStreamIds = [...desired.keys()].sort();
+    if (
+      nextStreamIds.length === this.serverScreenSubscriptionIds.length
+      && nextStreamIds.every((streamId, index) => streamId === this.serverScreenSubscriptionIds[index])
+    ) return;
+
+    if (nextStreamIds.length <= 1) {
+      this.send({ type: "subscribe", streamId: nextStreamIds[0] ?? null });
+    } else {
+      this.send({ type: "subscriptions", streamIds: nextStreamIds });
+    }
+    this.serverScreenSubscriptionIds = nextStreamIds;
   }
 
-  private refreshFocusedSubscription(streamId: string): boolean {
+  private refreshRemoteScreenSubscription(streamId: string): boolean {
+    const subscription = this.remoteScreenSubscriptions.get(streamId);
     if (
-      streamId !== this.focusedStreamId
-      || !this.focusedSubscriptionSent
+      !subscription
       || this.socket?.readyState !== SOCKET_OPEN
       || !this.joined
     ) {
       return false;
     }
 
-    if (this.focusedSubscriptionRefresh !== streamId) {
-      this.focusedSubscriptionRefresh = streamId;
-      this.send({ type: "subscribe", streamId });
+    if (this.serverScreenSubscriptionIds.includes(streamId)) {
+      this.serverScreenSubscriptionIds = [];
+      this.syncRemoteScreenSubscriptions();
     }
-
     return true;
   }
 
-  private enqueueFocusedSignal(
+  private enqueueRemoteScreenSignal(
     peerId: string,
     streamId: string,
     data: SignalData,
     signalingGeneration: number,
   ) {
-    if (
-      streamId !== this.focusedStreamId
-      || peerId !== this.focusedOwnerPeerId
-    ) return;
+    const subscription = this.remoteScreenSubscriptions.get(streamId);
+    if (!subscription || peerId !== subscription.ownerPeerId) return;
 
-    const generation = this.focusedGeneration;
-    const previous = this.focusedSignalQueues.get(streamId) ?? Promise.resolve();
+    const generation = subscription.generation;
+    const previous = this.remoteScreenSignalQueues.get(streamId) ?? Promise.resolve();
     const next = previous
       .catch(() => {})
-      .then(() => this.processFocusedSignal(
-        peerId,
-        streamId,
+      .then(() => this.processRemoteScreenSignal(
+        subscription,
         data,
         signalingGeneration,
         generation,
@@ -1972,54 +1980,53 @@ export class RoomSession {
         if (
           this.active
           && signalingGeneration === this.signalingGeneration
-          && generation === this.focusedGeneration
-          && streamId === this.focusedStreamId
+          && generation === subscription.generation
+          && this.remoteScreenSubscriptions.get(streamId) === subscription
         ) {
           console.error(`[screen:${streamId}] Negotiation failed`, caught);
-          this.callbacks.onError("The focused screen could not connect.");
-          this.closeFocusedConnection();
+          this.callbacks.onError("A shared screen could not connect.");
+          this.closeRemoteScreenConnection(subscription);
         }
       });
 
-    this.focusedSignalQueues.set(streamId, next);
+    this.remoteScreenSignalQueues.set(streamId, next);
     void next.finally(() => {
-      if (this.focusedSignalQueues.get(streamId) === next) {
-        this.focusedSignalQueues.delete(streamId);
+      if (this.remoteScreenSignalQueues.get(streamId) === next) {
+        this.remoteScreenSignalQueues.delete(streamId);
       }
     });
   }
 
-  private async processFocusedSignal(
-    peerId: string,
-    streamId: string,
+  private async processRemoteScreenSignal(
+    subscription: RemoteScreenSubscription,
     data: SignalData,
     signalingGeneration: number,
     generation: number,
   ) {
+    const { ownerPeerId: peerId, streamId } = subscription;
     const isCurrent = () => (
       this.active
       && this.joined
       && signalingGeneration === this.signalingGeneration
-      && generation === this.focusedGeneration
-      && streamId === this.focusedStreamId
-      && peerId === this.focusedOwnerPeerId
+      && generation === subscription.generation
+      && this.remoteScreenSubscriptions.get(streamId) === subscription
       && this.peers.some((peer) => peer.id === peerId && peer.sharing && peer.streamId === streamId)
     );
     if (!isCurrent() || "restartRequest" in data) return;
 
-    const connection = this.createFocusedConnection(peerId, streamId);
+    const connection = this.createRemoteScreenConnection(subscription);
     if ("candidate" in data) {
-      await this.addOrQueueFocusedCandidate(connection, data.candidate);
+      await this.addOrQueueRemoteScreenCandidate(subscription, connection, data.candidate);
       return;
     }
 
     if (data.type !== "offer" || connection.signalingState !== "stable") return;
 
     await connection.setRemoteDescription(data);
-    if (!isCurrent() || this.focusedConnection !== connection) return;
+    if (!isCurrent() || subscription.connection !== connection) return;
 
-    await this.flushFocusedCandidates(connection);
-    if (!isCurrent() || this.focusedConnection !== connection) return;
+    await this.flushRemoteScreenCandidates(subscription, connection);
+    if (!isCurrent() || subscription.connection !== connection) return;
 
     try {
       await this.deps.adapter.configureVideoCodecs?.(connection, {
@@ -2027,15 +2034,15 @@ export class RoomSession {
         preferredCodec: "auto",
       });
     } catch (caught) {
-      console.warn(`[screen:${streamId}] Could not configure video codecs for focused connection`, caught);
+      console.warn(`[screen:${streamId}] Could not configure video codecs for remote screen`, caught);
     }
-    if (!isCurrent() || this.focusedConnection !== connection) return;
+    if (!isCurrent() || subscription.connection !== connection) return;
 
     const answer = await connection.createAnswer();
-    if (!isCurrent() || this.focusedConnection !== connection) return;
+    if (!isCurrent() || subscription.connection !== connection) return;
 
     await this.setScreenLocalDescription(connection, answer);
-    if (!isCurrent() || this.focusedConnection !== connection) return;
+    if (!isCurrent() || subscription.connection !== connection) return;
 
     this.send({
       type: "signal",
@@ -2046,8 +2053,9 @@ export class RoomSession {
     });
   }
 
-  private createFocusedConnection(peerId: string, streamId: string): RTCPeerConnection {
-    const existing = this.focusedConnection;
+  private createRemoteScreenConnection(subscription: RemoteScreenSubscription): RTCPeerConnection {
+    const { ownerPeerId: peerId, streamId } = subscription;
+    const existing = subscription.connection;
     if (existing && existing.signalingState !== "closed") return existing;
 
     const connection = this.deps.adapter.createPeerConnection({
@@ -2055,19 +2063,22 @@ export class RoomSession {
       purpose: "screen",
     });
     if (this.hasTurnServers(this.iceServers)) this.turnConnections.add(connection);
-    this.focusedConnection = connection;
-    this.focusedCandidates = [];
-    this.focusedInboundSample = null;
+    subscription.connection = connection;
+    subscription.candidates = [];
+    subscription.inboundSample = null;
     this.callbacks.onConnectionState(streamId, connection.connectionState);
 
     connection.onicecandidate = (event) => {
-      if (!event.candidate || this.focusedConnection !== connection) return;
+      if (!event.candidate || subscription.connection !== connection) return;
       this.queueScreenCandidate(
         peerId,
         streamId,
         connection,
         this.deps.adapter.serializeCandidate(event.candidate),
-        () => this.focusedConnection === connection && this.focusedStreamId === streamId,
+        () => (
+          subscription.connection === connection
+          && this.remoteScreenSubscriptions.get(streamId) === subscription
+        ),
       );
     };
     connection.onicecandidateerror = (event) => {
@@ -2075,37 +2086,38 @@ export class RoomSession {
     };
     connection.ontrack = (event) => {
       if (
-        this.focusedConnection !== connection
-        || this.focusedStreamId !== streamId
+        subscription.connection !== connection
+        || this.remoteScreenSubscriptions.get(streamId) !== subscription
       ) return;
       const [stream] = event.streams;
       if (!stream || stream.getVideoTracks().length === 0) return;
       this.callbacks.onRemoteStream(streamId, stream);
     };
     connection.onconnectionstatechange = () => {
-      if (this.focusedConnection !== connection) return;
+      if (subscription.connection !== connection) return;
       this.callbacks.onConnectionState(streamId, connection.connectionState);
 
       if (connection.connectionState === "connected") {
-        this.clearFocusedRecoveryTimer();
+        this.clearRemoteScreenRecoveryTimer(subscription);
         void logSelectedIceRoute(streamId, connection);
       } else if (
         connection.connectionState === "failed"
         || connection.connectionState === "disconnected"
       ) {
-        this.scheduleFocusedRecovery(streamId, peerId, connection);
+        this.scheduleRemoteScreenRecovery(subscription, connection);
       } else if (connection.connectionState === "closed") {
-        this.closeFocusedConnection();
+        this.closeRemoteScreenConnection(subscription);
       }
     };
 
-    this.focusedStatsTimer = setInterval(() => {
-      this.pollFocusedStats(streamId, connection);
-    }, FOCUSED_STATS_POLL_INTERVAL_MS);
+    subscription.statsTimer = setInterval(() => {
+      this.pollRemoteScreenStats(subscription, connection);
+    }, REMOTE_SCREEN_STATS_POLL_INTERVAL_MS);
     return connection;
   }
 
-  private async addOrQueueFocusedCandidate(
+  private async addOrQueueRemoteScreenCandidate(
+    subscription: RemoteScreenSubscription,
     connection: RTCPeerConnection,
     candidate: unknown,
   ) {
@@ -2114,41 +2126,44 @@ export class RoomSession {
       try {
         await connection.addIceCandidate(candidate as never);
       } catch (caught) {
-        console.warn("Could not add focused-screen ICE candidate", caught);
+        console.warn("Could not add remote-screen ICE candidate", caught);
       }
       return;
     }
-    this.focusedCandidates.push(candidate);
+    subscription.candidates.push(candidate);
   }
 
-  private async flushFocusedCandidates(connection: RTCPeerConnection) {
-    const pending = this.focusedCandidates;
-    this.focusedCandidates = [];
+  private async flushRemoteScreenCandidates(
+    subscription: RemoteScreenSubscription,
+    connection: RTCPeerConnection,
+  ) {
+    const pending = subscription.candidates;
+    subscription.candidates = [];
     for (const candidate of pending) {
       if (connection.signalingState === "closed") return;
       try {
         await connection.addIceCandidate(candidate as never);
       } catch (caught) {
-        console.warn("Could not add queued focused-screen ICE candidate", caught);
+        console.warn("Could not add queued remote-screen ICE candidate", caught);
       }
     }
   }
 
-  private closeFocusedConnection() {
-    this.focusedGeneration += 1;
-    this.focusedSignalQueues.clear();
-    this.clearFocusedRecoveryTimer();
-    if (this.focusedStatsTimer) {
-      clearInterval(this.focusedStatsTimer);
-      this.focusedStatsTimer = null;
+  private closeRemoteScreenConnection(subscription: RemoteScreenSubscription) {
+    const { streamId } = subscription;
+    subscription.generation += 1;
+    this.remoteScreenSignalQueues.delete(streamId);
+    this.clearRemoteScreenRecoveryTimer(subscription);
+    if (subscription.statsTimer) {
+      clearInterval(subscription.statsTimer);
+      subscription.statsTimer = null;
     }
 
-    const streamId = this.focusedStreamId;
-    const connection = this.focusedConnection;
-    this.focusedConnection = null;
-    this.focusedCandidates = [];
-    this.focusedInboundSample = null;
-    this.focusedStatsInFlight = null;
+    const connection = subscription.connection;
+    subscription.connection = null;
+    subscription.candidates = [];
+    subscription.inboundSample = null;
+    subscription.statsInFlight = null;
 
     if (connection) {
       this.clearScreenCandidateBatch(connection);
@@ -2159,87 +2174,96 @@ export class RoomSession {
       connection.close();
     }
 
-    if (streamId) {
-      this.callbacks.onRemoteStream(streamId, null);
-      this.callbacks.onConnectionState(streamId, null);
-      this.callbacks.onRemoteStats(streamId, null);
-    }
+    this.callbacks.onRemoteStream(streamId, null);
+    this.callbacks.onConnectionState(streamId, null);
+    this.callbacks.onRemoteStats(streamId, null);
   }
 
-  private scheduleFocusedRecovery(
-    streamId: string,
-    peerId: string,
+  private closeRemoteScreenSubscription(streamId: string) {
+    const subscription = this.remoteScreenSubscriptions.get(streamId);
+    if (!subscription) return;
+    this.remoteScreenSubscriptions.delete(streamId);
+    this.closeRemoteScreenConnection(subscription);
+  }
+
+  private scheduleRemoteScreenRecovery(
+    subscription: RemoteScreenSubscription,
     failedConnection: RTCPeerConnection,
   ) {
     if (
-      this.focusedRecoveryTimer
-      || this.focusedConnection !== failedConnection
-      || this.focusedStreamId !== streamId
-      || this.focusedOwnerPeerId !== peerId
+      subscription.recoveryTimer
+      || subscription.connection !== failedConnection
+      || this.remoteScreenSubscriptions.get(subscription.streamId) !== subscription
     ) return;
 
-    this.focusedRecoveryTimer = setTimeout(() => {
-      this.focusedRecoveryTimer = null;
+    subscription.recoveryTimer = setTimeout(() => {
+      subscription.recoveryTimer = null;
       if (
         !this.active
         || !this.joined
-        || this.focusedConnection !== failedConnection
-        || this.focusedStreamId !== streamId
-        || this.focusedOwnerPeerId !== peerId
+        || subscription.connection !== failedConnection
+        || this.remoteScreenSubscriptions.get(subscription.streamId) !== subscription
       ) return;
 
-      const elapsed = Date.now() - this.focusedLastRecoveryAt;
+      const elapsed = Date.now() - subscription.lastRecoveryAt;
       if (elapsed < ICE_RESTART_COOLDOWN_MS) {
-        this.scheduleFocusedRecovery(streamId, peerId, failedConnection);
+        this.scheduleRemoteScreenRecovery(subscription, failedConnection);
         return;
       }
-      this.focusedLastRecoveryAt = Date.now();
+      subscription.lastRecoveryAt = Date.now();
 
       void this.ensureTurnServers().catch((caught) => {
-        console.warn(`[screen:${streamId}] TURN is unavailable during recovery`, caught);
+        console.warn(`[screen:${subscription.streamId}] TURN is unavailable during recovery`, caught);
       }).finally(() => {
         if (
           !this.active
           || !this.joined
-          || this.focusedConnection !== failedConnection
-          || this.focusedStreamId !== streamId
+          || subscription.connection !== failedConnection
+          || this.remoteScreenSubscriptions.get(subscription.streamId) !== subscription
         ) return;
 
-        this.closeFocusedConnection();
+        this.closeRemoteScreenConnection(subscription);
         this.send({
           type: "signal",
-          target: peerId,
+          target: subscription.ownerPeerId,
           channel: "screen",
-          streamId,
+          streamId: subscription.streamId,
           data: { restartRequest: true },
         });
       });
     }, failedConnection.connectionState === "failed" ? 0 : ICE_DISCONNECTED_GRACE_MS);
   }
 
-  private clearFocusedRecoveryTimer() {
-    if (!this.focusedRecoveryTimer) return;
-    clearTimeout(this.focusedRecoveryTimer);
-    this.focusedRecoveryTimer = null;
+  private clearRemoteScreenRecoveryTimer(subscription: RemoteScreenSubscription) {
+    if (!subscription.recoveryTimer) return;
+    clearTimeout(subscription.recoveryTimer);
+    subscription.recoveryTimer = null;
   }
 
-  private pollFocusedStats(streamId: string, connection: RTCPeerConnection) {
-    if (!this.active || this.focusedStatsInFlight) return;
-    this.focusedStatsInFlight = connection;
+  private pollRemoteScreenStats(
+    subscription: RemoteScreenSubscription,
+    connection: RTCPeerConnection,
+  ) {
+    if (
+      !this.active
+      || subscription.statsInFlight
+      || subscription.connection !== connection
+    ) return;
+    subscription.statsInFlight = connection;
 
     void (async () => {
       try {
         const { inbound, iceRoute } = await getPeerMediaStats(connection);
         if (
           !this.active
-          || this.focusedConnection !== connection
-          || this.focusedStatsInFlight !== connection
+          || subscription.connection !== connection
+          || subscription.statsInFlight !== connection
         ) return;
 
         if (inbound) {
-          const stats = computeInboundVideoStats(inbound, this.focusedInboundSample);
-          this.focusedInboundSample = inbound;
-          this.callbacks.onRemoteStats(streamId, {
+          const stats = computeInboundVideoStats(inbound, subscription.inboundSample);
+          subscription.inboundSample = inbound;
+          this.callbacks.onRemoteStats(subscription.streamId, {
             width: stats.width,
             height: stats.height,
             fps: stats.fps,
@@ -2254,10 +2278,10 @@ export class RoomSession {
           });
         }
       } catch (caught) {
-        console.warn(`[screen:${streamId}] Could not read focused stream stats`, caught);
+        console.warn(`[screen:${subscription.streamId}] Could not read remote stream stats`, caught);
       } finally {
-        if (this.focusedStatsInFlight === connection) {
-          this.focusedStatsInFlight = null;
+        if (subscription.statsInFlight === connection) {
+          subscription.statsInFlight = null;
         }
       }
     })();
@@ -2799,7 +2823,7 @@ export class RoomSession {
       this.startKeepalive();
       this.callbacks.onPeers(message.peers);
       this.callbacks.onStatus("connected");
-      this.syncFocusedSubscription();
+      this.syncRemoteScreenSubscriptions();
 
       if (this.voiceDesired) {
         this.announceVoiceState();
@@ -2846,7 +2870,7 @@ export class RoomSession {
 
       this.callbacks.onPeers(this.peers);
       if (isNewPeer) this.callbacks.onPeerJoined?.(message.peer);
-      this.syncFocusedSubscription();
+      this.syncRemoteScreenSubscriptions();
 
       return;
     }
@@ -2868,7 +2892,7 @@ export class RoomSession {
 
       this.callbacks.onPeers(this.peers);
       if (departingPeer) this.callbacks.onPeerLeft?.(departingPeer);
-      this.syncFocusedSubscription();
+      this.syncRemoteScreenSubscriptions();
 
       return;
     }
@@ -2884,7 +2908,7 @@ export class RoomSession {
         this.callbacks.onPeerSharingChanged?.(message.peer);
       }
 
-      this.syncFocusedSubscription();
+      this.syncRemoteScreenSubscriptions();
 
       if (!message.peer.voiceJoined) {
         this.voiceSignalQueues.delete(message.peer.id);
@@ -2920,7 +2944,7 @@ export class RoomSession {
             this.signalingGeneration,
           );
         } else {
-          this.enqueueFocusedSignal(
+          this.enqueueRemoteScreenSignal(
             message.from,
             message.streamId,
             message.data,
@@ -2954,18 +2978,7 @@ export class RoomSession {
     }
 
     if (message.type === "subscription-ended") {
-      if (message.streamId === this.focusedStreamId) {
-        this.focusedSubscriptionSent = false;
-        this.focusedSubscriptionRefresh = null;
-        this.closeFocusedConnection();
-      }
-      return;
-    }
-
-    if (message.type === "subscription-accepted") {
-      if (message.streamId === this.focusedSubscriptionRefresh) {
-        this.focusedSubscriptionRefresh = null;
-      }
+      this.closeRemoteScreenSubscription(message.streamId);
       return;
     }
 
@@ -3001,17 +3014,10 @@ export class RoomSession {
       if (
         message.code === "INVALID_STREAM_SIGNAL"
         && message.streamId
-        && message.targetPeerId === this.focusedOwnerPeerId
-        && this.refreshFocusedSubscription(message.streamId)
+        && this.remoteScreenSubscriptions.get(message.streamId)?.ownerPeerId === message.targetPeerId
+        && this.refreshRemoteScreenSubscription(message.streamId)
       ) {
         return;
-      }
-
-      if (
-        message.code === "STREAM_UNAVAILABLE"
-        && message.streamId === this.focusedSubscriptionRefresh
-      ) {
-        this.focusedSubscriptionRefresh = null;
       }
 
       this.callbacks.onError(message.message);
