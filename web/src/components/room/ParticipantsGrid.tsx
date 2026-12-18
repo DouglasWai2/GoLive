@@ -15,6 +15,7 @@ type ParticipantsGridProps = {
   remoteConnectionStates: Record<string, PeerConnectionState>;
   remoteStats: Record<string, RemoteVideoStats | null>;
   focusedPeerId: string | null;
+  subscribedPeerIds: string[];
   focusedStream: MediaStream | null;
   focusedConnectionState?: PeerConnectionState;
   focusedStats: RemoteVideoStats | null;
@@ -37,7 +38,7 @@ type ParticipantsGridProps = {
   onStopWatchingRemote: () => void;
 };
 
-export function ParticipantsGrid({ displayMode, localName, localStream, localViewerCount, localMicMuted, peers, remoteStreams, remoteConnectionStates, remoteStats, focusedPeerId, focusedStream, focusedConnectionState, focusedStats, hideFocusedVideo, statsEnabled, volume, muted, onVolumeChange, onToggleMute, onToggleStats, onLocalFullscreen, onRemoteFullscreen, fullscreenPeerId, speakingPeerIds, status, onFocusPeer, onFocusLocal, onOpenParticipants, onMinimizeRemote, onStopWatchingRemote }: ParticipantsGridProps) {
+export function ParticipantsGrid({ displayMode, localName, localStream, localViewerCount, localMicMuted, peers, remoteStreams, remoteConnectionStates, remoteStats, focusedPeerId, subscribedPeerIds, focusedStream, focusedConnectionState, focusedStats, hideFocusedVideo, statsEnabled, volume, muted, onVolumeChange, onToggleMute, onToggleStats, onLocalFullscreen, onRemoteFullscreen, fullscreenPeerId, speakingPeerIds, status, onFocusPeer, onFocusLocal, onOpenParticipants, onMinimizeRemote, onStopWatchingRemote }: ParticipantsGridProps) {
   const gridRef = useRef<HTMLDivElement>(null);
   const previousPositions = useRef<Map<string, DOMRect>>(new Map());
   const animations = useRef<Map<string, Animation>>(new Map());
@@ -125,6 +126,7 @@ export function ParticipantsGrid({ displayMode, localName, localStream, localVie
           const speaking = participant.voiceJoined && !participant.micMuted && speakingPeerIds.has(participant.id);
           const voiceStatus = !participant.voiceJoined ? "No voice" : participant.micMuted ? "Microphone muted" : speaking ? "Speaking" : "Microphone on";
           const isFocusedRemote = !participant.local && participant.id === focusedPeerId;
+          const isSubscribed = !participant.local && subscribedPeerIds.includes(participant.id);
           const thumbnail = participant.local
             ? displayMode === "grid" ? localStream : null
             : displayMode === "grid" && participant.sharing && participant.streamId
@@ -149,7 +151,7 @@ export function ParticipantsGrid({ displayMode, localName, localStream, localVie
           const focus = () => participant.local ? onFocusLocal() : onFocusPeer(participant.id);
           const focusLabel = participant.local
             ? "Show your screen on stage"
-            : `${isFocusedRemote ? "Focus" : "Watch"} ${participant.name}'s screen`;
+            : `${isFocusedRemote || isSubscribed ? "Focus" : "Watch"} ${participant.name}'s screen`;
           const contents = (
             <>
               {thumbnail ? (
@@ -164,7 +166,7 @@ export function ParticipantsGrid({ displayMode, localName, localStream, localVie
                     statsEnabled={statsEnabled}
                     variant={videoVariant}
                     volume={volume}
-                    muted={muted}
+                    muted={muted || (!participant.local && participant.id !== focusedPeerId)}
                     fullscreenId={participant.local ? "local" : participant.id}
                     isFullscreen={fullscreenPeerId === (participant.local ? "local" : participant.id)}
                     onVolumeChange={participant.local ? undefined : onVolumeChange}
@@ -179,7 +181,7 @@ export function ParticipantsGrid({ displayMode, localName, localStream, localVie
                     <span className="grid-person-voice" title={voiceStatus} aria-label={voiceStatus} role="img">
                       {participant.voiceJoined && !participant.micMuted ? <MicrophoneIcon size={15} /> : <MicrophoneMutedIcon size={15} />}
                     </span>
-              {participant.sharing && <span className="grid-person-live" aria-label={participant.local ? "Sharing your screen" : isFocusedRemote ? "Screen being watched" : "Sharing screen"}><ScreenIcon size={15} /> {participant.local ? "SHARING" : isFocusedRemote ? focusedStream ? "WATCHING" : "CONNECTING" : "SHARING"}</span>}
+              {participant.sharing && <span className="grid-person-live" aria-label={participant.local ? "Sharing your screen" : isFocusedRemote ? "Screen being watched" : isSubscribed ? "Screen share subscribed; visible in the grid" : "Screen share available; click to watch"}><ScreenIcon size={15} /> {participant.local ? "SHARING" : isFocusedRemote ? focusedStream ? "WATCHING" : "CONNECTING" : isSubscribed ? "IN GRID" : "CLICK TO WATCH"}</span>}
               {participant.sharing ? (
                 <button type="button" className="grid-person-focus" onClick={focus} aria-label={focusLabel} title={focusLabel}>
                   <span className="grid-person-name">{participant.name}{participant.local ? " (you)" : ""}</span>

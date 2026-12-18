@@ -23,6 +23,7 @@ type ParticipantsGridProps = {
   remoteConnectionStates: Record<string, PeerConnectionState>;
   remoteStats: Record<string, RemoteVideoStats | null>;
   focusedPeerId: string | null;
+  subscribedPeerIds: string[];
   onFocusPeer: (peerId: string) => void;
   onFocusLocal: () => void;
   onOpenParticipants: () => void;
@@ -53,6 +54,7 @@ export function ParticipantsGrid({
   remoteConnectionStates,
   remoteStats,
   focusedPeerId,
+  subscribedPeerIds,
   onFocusPeer,
   onFocusLocal,
   onOpenParticipants,
@@ -186,6 +188,7 @@ export function ParticipantsGrid({
               }
 
               const isFocusedRemote = !cell.local && cell.id === focusedPeerId;
+              const isSubscribed = !cell.local && subscribedPeerIds.includes(cell.id);
               const stream = cell.local
                 ? localStream
                 : cell.streamId ? remoteStreams[cell.streamId] ?? null : null;
@@ -238,7 +241,9 @@ export function ParticipantsGrid({
                             ? "WATCHING"
                             : isFocusedRemote
                               ? "CONNECTING"
-                              : "SHARING"}
+                              : isSubscribed
+                                ? "IN GRID"
+                                : "TAP TO WATCH"}
                       </Text>
                     </View>
                   ) : null}
@@ -274,7 +279,7 @@ export function ParticipantsGrid({
                   accessibilityState={{ selected: cell.local ? false : isFocusedRemote }}
                   accessibilityLabel={cell.local
                     ? `Show your screen on stage${speaking ? ", speaking" : ""}`
-                    : `${isFocusedRemote ? "Focused on" : "Watch"} ${cell.name}'s screen${speaking ? ", speaking" : ""}`}
+                    : `${isFocusedRemote ? "Focused on" : isSubscribed ? "Focus" : "Watch"} ${cell.name}'s screen${speaking ? ", speaking" : ""}`}
                 >
                   {cardContent}
                 </Pressable>

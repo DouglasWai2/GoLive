@@ -30,19 +30,21 @@ it with `npm run db:stop`.
 Open `http://localhost:5173`, create a room, and open its invite link in another
 browser or incognito window. Enter a different display name in each window, then
 select **Share screen** in either one. Other participants can share at the same
-time; the participant grid shows their live screen previews. Click a preview or
-its participant card to bring that screen to the main stage. Use the fullscreen
+time. The participant grid lists active shares without receiving their video
+automatically. Click a share card to start watching it; use the fullscreen
 control when you want to expand it fullscreen.
 
 ## Multiple transmissions and focus
 
 Each participant can share one screen at a time, and multiple participants can
-share concurrently. The web and mobile participant grids show live previews of
-active shares; tapping a preview focuses that screen on the main stage, while
-fullscreen is a separate control. In grid mode, mobile subscriptions are
-bounded to the available screen-subscription limit. Focusing one screen on the
-main stage receives only that screen until the viewer returns to the grid. Room
-voice audio remains separate from screen-share audio.
+share concurrently. The web and mobile participant grids identify active shares
+but do not automatically receive their video or focus them. Click or tap a share
+card to opt in; selecting additional shares from the grid or participant list
+adds them to the live multistream grid while the most recently selected screen
+takes the main stage. Returning to the grid keeps explicitly selected streams
+subscribed. **Stop watching** ends an individual subscription. Fullscreen
+remains a separate control. Room voice audio remains separate from screen-share
+audio.
 
 Screen media stays peer-to-peer. The signaling server assigns a fresh ID to each
 share and authorizes subscriptions and screen signals for room members. The
@@ -654,8 +656,10 @@ does not arrive.
   JWTs must be renewed after a restart; invite tokens remain valid for up to
   24 hours while their room exists.
 - Each participant can share one screen; multiple participants can share at once.
-- Each viewer subscribes to only one remote screen at a time; the server enforces
-  that limit and room membership before forwarding screen signals.
+- Viewers explicitly choose which remote screens to subscribe to; new shares are
+  never auto-focused or auto-subscribed. Each viewer can subscribe to multiple
+  screens, up to the room limit, and the server checks each subscription and room
+  membership before forwarding screen signals.
 - The same captured screen stream is reused for each viewer subscribed to it.
 - Each viewer still needs a separate P2P video encoder. Screen-share settings
   offer Auto or an available codec (H.264, VP8, VP9, AV1). Android Auto
